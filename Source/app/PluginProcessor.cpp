@@ -56,6 +56,8 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             hostPlaying = pos->getIsPlaying() || pos->getIsRecording();
             if (auto t = pos->getTimeInSamples())
                 hostPos = *t;
+            if (auto bpm = pos->getBpm())
+                session.hostBpm = *bpm;
         }
     if (hostPos >= 0)
         session.noteHostPosition (hostPos);

@@ -39,6 +39,27 @@ private:
     solfa::Session& session;
 };
 
+/** Carte à glisser vers le DAW : la voix corrigée (audio) ou les notes (MIDI). */
+class DragCard : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    enum class Kind { audio, midi };
+    DragCard (solfa::Session& s, Kind k);
+    void paint (juce::Graphics&) override;
+    void mouseEnter (const juce::MouseEvent&) override { hovered = true; }
+    void mouseExit (const juce::MouseEvent&) override { hovered = false; }
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void tick (float dt);
+    std::function<void (const juce::String&)> onMessage;
+private:
+    juce::File prepareFile (juce::String& err);
+    solfa::Session& session;
+    Kind kind;
+    bool hovered = false, dragging = false;
+    float hoverAmt = 0.0f, shimmer = 0.0f, done = 0.0f, lift = 0.0f;
+};
+
 class SolfaEditor : public juce::AudioProcessorEditor,
                     public juce::FileDragAndDropTarget,
                     private juce::Timer
@@ -91,6 +112,11 @@ private:
     juce::TextButton correctSelBtn { juce::String::fromUTF8 ("Corriger la sélection") };
     juce::TextButton correctAllBtn { "Corriger toute la piste" };
     juce::TextButton resetBtn { juce::String::fromUTF8 ("Remettre la sélection d'origine") };
+
+    DragCard audioCard { session, DragCard::Kind::audio };
+    DragCard midiCard { session, DragCard::Kind::midi };
+    juce::String toast;
+    float toastTime = 0.0f;
 
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;

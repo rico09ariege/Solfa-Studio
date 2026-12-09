@@ -713,7 +713,7 @@ void Session::renderHostPlayback (juce::AudioBuffer<float>& buffer, int numSampl
 }
 
 //==============================================================================
-bool Session::exportTo (const juce::File& dest, const juce::String& format, juce::String& err)
+bool Session::exportTo (const juce::File& dest, const juce::String& format, juce::String& err, bool selectionOnly)
 {
     std::shared_ptr<const AudioData> d;
     {
@@ -740,12 +740,71 @@ bool Session::exportTo (const juce::File& dest, const juce::String& format, juce
     if (writer == nullptr) { err = juce::String::fromUTF8 ("Ce format refuse ces réglages."); return false; }
     stream.release(); // le writer possède désormais le flux
 
-    std::vector<const float*> ptrs;
-    for (auto& c : d->channels) ptrs.push_back (c.data());
-    const bool ok = writer->writeFromFloatArrays (ptrs.data(), (int) ptrs.size(), (int) d->length());
+    const bool ranged = selectionOnly && hasRange();
+    const int64_t a = ranged ? rangeStart.load() : 0, b = ranged ? std::min (d->length(), rangeEnd.load()) : d->length();
+    const int64_t total = ranged ? b : d->length(); // pas de silence inutile après la zone
+    const int C = d->numChannels();
+    constexpr int chunk = 65536;
+    std::vector<std::vector<float>> tmp ((size_t) C, std::vector<float> ((size_t) chunk));
+    std::vector<const float*> ptrs ((size_t) C);
+    bool ok = true;
+    for (int64_t pos = 0; pos < total && ok; pos += chunk)
+    {
+        const int n = (int) std::min<int64_t> (chunk, total - pos);
+        for (int c = 0; c < C; ++c)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const int64_t p = pos + i;
+                tmp[(size_t) c][(size_t) i] = (p >= a && p < b) ? d->channels[(size_t) c][(size_t) p] : 0.0f;
+            }
+            ptrs[(size_t) c] = tmp[(size_t) c].data();
+        }
+        ok = writer->writeFromFloatArrays (ptrs.data(), C, n);
+    }
     writer.reset();
     if (! ok) err = juce::String::fromUTF8 ("L'écriture a échoué (disque plein ?).");
     return ok;
+}
+
+juce::File Session::exportsFolder()
+{
+    auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                   .getChildFile ("Solfa Studio").getChildFile ("Exports");
+    dir.createDirectory();
+    return dir;
+}
+
+bool Session::exportMidi (const juce::File& dest, juce::String& err, bool selectionOnly)
+{
+    const auto snapshot = getNotes();
+    if (snapshot.empty()) { err = juce::String::fromUTF8 ("Aucune note à exporter."); return false; }
+    const double sr = sampleRate.load();
+    const double bpm = juce::jlimit (20.0, 400.0, hostBpm.load());
+    constexpr int ppq = 960;
+    const double ticksPerSecond = ppq * bpm / 60.0;
+    const bool ranged = selectionOnly && hasRange();
+
+    juce::MidiMessageSequence seq;
+    seq.addEvent (juce::MidiMessage::tempoMetaEvent (juce::roundToInt (60000000.0 / bpm)), 0.0);
+    seq.addEvent (juce::MidiMessage::textMetaEvent (3, "Solfa Studio"), 0.0);
+    for (const auto& n : snapshot)
+    {
+        if (ranged && (n.end <= rangeStart.load() || n.start >= rangeEnd.load())) continue;
+        const int key = juce::jlimit (0, 127, (int) std::lround (n.editedPitch()));
+        const int vel = juce::jlimit (30, 120, juce::roundToInt (40.0f + 80.0f * std::sqrt (std::min (1.0f, n.level * 4.0f))));
+        const double t0 = (double) n.start / sr * ticksPerSecond, t1 = (double) n.end / sr * ticksPerSecond;
+        seq.addEvent (juce::MidiMessage::noteOn (1, key, (juce::uint8) vel), t0);
+        seq.addEvent (juce::MidiMessage::noteOff (1, key), std::max (t0 + 1.0, t1 - 1.0));
+    }
+    seq.updateMatchedPairs();
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (ppq);
+    mf.addTrack (seq);
+    dest.deleteFile();
+    juce::FileOutputStream out (dest);
+    if (! out.openedOk() || ! mf.writeTo (out)) { err = juce::String::fromUTF8 ("Impossible d'écrire le fichier MIDI."); return false; }
+    return true;
 }
 
 //==============================================================================

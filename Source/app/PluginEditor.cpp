@@ -107,6 +107,158 @@ void IconButton::tick (float dt)
 }
 
 //==============================================================================
+DragCard::DragCard (Session& s, Kind k) : session (s), kind (k)
+{
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    setTooltip (k == Kind::audio
+        ? juce::String::fromUTF8 ("Glisse cette carte dans ton DAW : la voix corrigée arrive sur une nouvelle piste.\nLâche-la au tout début de la timeline : elle tombe pile en face de l'original.")
+        : juce::String::fromUTF8 ("Glisse cette carte sur une piste d'instrument : ta mélodie devient des notes MIDI."));
+}
+
+juce::File DragCard::prepareFile (juce::String& err)
+{
+    const bool sel = session.hasRange();
+    auto base = session.isFromCapture() ? juce::String ("Voix") : session.getFile().getFileNameWithoutExtension();
+    base = juce::File::createLegalFileName (base);
+    const auto stamp = juce::Time::getCurrentTime().formatted ("%H-%M-%S");
+    auto dir = Session::exportsFolder();
+    if (kind == Kind::audio)
+    {
+        auto f = dir.getChildFile (base + " - Solfa" + (sel ? " zone" : "") + " " + stamp + ".flac");
+        return session.exportTo (f, "flac", err, sel) ? f : juce::File();
+    }
+    auto f = dir.getChildFile (base + " - Solfa notes" + (sel ? " zone" : "") + " " + stamp + ".mid");
+    return session.exportMidi (f, err, sel) ? f : juce::File();
+}
+
+void DragCard::mouseDown (const juce::MouseEvent&)
+{
+    dragging = false;
+}
+
+void DragCard::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging || e.getDistanceFromDragStart() < 6 || ! isEnabled())
+        return;
+    dragging = true;
+    lift = 1.0f;
+    repaint();
+
+    juce::String err;
+    const auto f = prepareFile (err);
+    if (f == juce::File())
+    {
+        dragging = false;
+        if (onMessage) onMessage (err);
+        return;
+    }
+    juce::Component::SafePointer<DragCard> safe (this);
+    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [safe, f]
+    {
+        if (safe == nullptr) return;
+        safe->dragging = false;
+        safe->done = 1.0f;
+        if (safe->onMessage)
+            safe->onMessage (juce::String::fromUTF8 ("Déposé ✓  ") + f.getFileName());
+    });
+}
+
+void DragCard::tick (float dt)
+{
+    const float k = 1.0f - std::exp (-dt / 0.1f);
+    const float before = hoverAmt + lift + done;
+    hoverAmt += (((hovered || dragging) ? 1.0f : 0.0f) - hoverAmt) * k;
+    if (! dragging) lift += (0.0f - lift) * k;
+    done = std::max (0.0f, done - dt / 2.5f);
+    if (hoverAmt > 0.01f || dragging) { shimmer += dt * (dragging ? 1.6f : 0.7f); if (shimmer > 1.6f) shimmer -= 1.6f; }
+    if (std::abs (before - (hoverAmt + lift + done)) > 0.001f || hoverAmt > 0.01f || dragging)
+        repaint();
+}
+
+void DragCard::paint (juce::Graphics& g)
+{
+    const bool audio = kind == Kind::audio;
+    const auto col = audio ? accent : accent2;
+    auto r = getLocalBounds().toFloat().reduced (2.0f).translated (0.0f, -2.0f * std::max (hoverAmt * 0.6f, lift));
+    if (! isEnabled()) g.setOpacity (0.45f);
+
+    // Ombre portée qui s'élargit quand la carte « décolle »
+    g.setColour (juce::Colours::black.withAlpha (0.25f + 0.2f * hoverAmt));
+    g.fillRoundedRectangle (r.translated (0.0f, 2.0f + 3.0f * hoverAmt).expanded (1.0f), 12.0f);
+
+    g.setColour (panel2.brighter (0.05f * hoverAmt));
+    g.fillRoundedRectangle (r, 12.0f);
+    g.setColour (done > 0.0f ? ok.withAlpha (0.4f + 0.6f * done) : col.withAlpha (0.25f + 0.6f * hoverAmt));
+    g.drawRoundedRectangle (r, 12.0f, 1.0f + 0.6f * hoverAmt);
+
+    // Reflet qui balaie la carte (au survol et pendant le transport)
+    if (hoverAmt > 0.01f)
+    {
+        g.saveState();
+        juce::Path clip; clip.addRoundedRectangle (r, 12.0f);
+        g.reduceClipRegion (clip);
+        const float x = r.getX() + (shimmer - 0.3f) * r.getWidth();
+        juce::ColourGradient sh (juce::Colours::transparentWhite, x - 40.0f, 0.0f, juce::Colours::transparentWhite, x + 40.0f, 0.0f, false);
+        sh.addColour (0.5, juce::Colours::white.withAlpha (0.07f * hoverAmt));
+        g.setGradientFill (sh);
+        g.fillRect (r);
+        g.restoreState();
+    }
+
+    // Vignette : mini forme d'onde ou mini piano-roll
+    auto thumb = r.removeFromLeft (64.0f).reduced (10.0f, 12.0f);
+    g.setColour (bg.withAlpha (0.6f));
+    g.fillRoundedRectangle (thumb.expanded (4.0f, 4.0f), 8.0f);
+    const auto notes = session.getNotes();
+    if (! notes.empty())
+    {
+        const double total = std::max<double> (1.0, (double) session.getLength());
+        float lo = 127.0f, hi = 0.0f, maxLv = 1.0e-6f;
+        for (auto& n : notes) { lo = std::min (lo, n.editedPitch()); hi = std::max (hi, n.editedPitch()); maxLv = std::max (maxLv, n.level); }
+        const float span = std::max (6.0f, hi - lo);
+        for (size_t i = 0; i < notes.size(); ++i)
+        {
+            const auto& n = notes[i];
+            const float x1 = thumb.getX() + thumb.getWidth() * (float) ((double) n.start / total);
+            const float x2 = thumb.getX() + thumb.getWidth() * (float) ((double) n.end / total);
+            if (audio)
+            {
+                // barres de volume qui « respirent » pendant le transport
+                const float wob = dragging ? 0.25f * std::sin (shimmer * 12.0f + (float) i) : 0.0f;
+                const float h = thumb.getHeight() * juce::jlimit (0.15f, 1.0f, 0.25f + 0.55f * std::sqrt (n.level / maxLv) + wob);
+                g.setColour (col.withAlpha (0.9f));
+                g.fillRoundedRectangle (x1, thumb.getCentreY() - h * 0.5f, std::max (1.5f, x2 - x1 - 1.6f), h, 1.0f);
+            }
+            else
+            {
+                const float y = thumb.getBottom() - thumb.getHeight() * (n.editedPitch() - lo) / span;
+                g.setColour (col);
+                g.fillRoundedRectangle (x1, y - 2.0f, std::max (2.0f, x2 - x1 - 0.8f), 4.0f, 1.5f);
+            }
+        }
+    }
+
+    // Textes
+    auto txt = r.reduced (4.0f, 10.0f).withTrimmedRight (22.0f);
+    g.setColour (text);
+    g.setFont (sans (14.0f, true));
+    g.drawText (done > 0.0f ? juce::String::fromUTF8 ("Déposé !") : (audio ? juce::String::fromUTF8 ("Voix corrigée") : juce::String ("Notes MIDI")),
+                txt.removeFromTop (20.0f), juce::Justification::centredLeft);
+    g.setColour (muted);
+    g.setFont (sans (11.5f));
+    const auto scope = session.hasRange() ? juce::String::fromUTF8 ("Zone sélectionnée") : juce::String::fromUTF8 ("Morceau entier");
+    g.drawText (dragging ? juce::String::fromUTF8 ("Lâche dans ton DAW…") : scope + juce::String::fromUTF8 (" · glisser →"),
+                txt, juce::Justification::centredLeft);
+
+    // Poignée (6 points) qui s'anime vers la droite
+    const float gx = r.getRight() - 18.0f + 3.0f * std::sin (shimmer * 6.0f) * hoverAmt, gy = r.getCentreY();
+    g.setColour (done > 0.0f ? ok : col.withAlpha (0.6f + 0.4f * hoverAmt));
+    for (int i = 0; i < 2; ++i)
+        for (int j = -1; j <= 1; ++j)
+            g.fillEllipse (gx + (float) i * 6.0f - 1.8f, gy + (float) j * 6.0f - 1.8f, 3.6f, 3.6f);
+}
+
+//==============================================================================
 EmptyState::EmptyState (Session& s) : session (s)
 {
     addAndMakeVisible (openButton);
@@ -246,6 +398,12 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         };
     }
 
+    for (auto* c : { &audioCard, &midiCard })
+    {
+        addAndMakeVisible (c);
+        c->onMessage = [this] (const juce::String& m) { toast = m; toastTime = 3.5f; repaint(); };
+    }
+
     amount.setSliderStyle (juce::Slider::LinearHorizontal);
     amount.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     amount.setRange (0.0, 100.0, 1.0);
@@ -318,7 +476,12 @@ void SolfaEditor::resized()
     correctSelBtn.setBounds (ins.removeFromTop (40));
     ins.removeFromTop (8);
     resetBtn.setBounds (ins.removeFromTop (40));
-    correctAllBtn.setBounds (inspectorArea.reduced (20, 20).removeFromBottom (48));
+    auto bottom = inspectorArea.reduced (20, 20);
+    correctAllBtn.setBounds (bottom.removeFromBottom (48));
+    bottom.removeFromBottom (14);
+    midiCard.setBounds (bottom.removeFromBottom (66));
+    bottom.removeFromBottom (8);
+    audioCard.setBounds (bottom.removeFromBottom (66));
 }
 
 void SolfaEditor::paint (juce::Graphics& g)
@@ -398,22 +561,19 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.setFont (mono (13.0f));
     g.drawText (juce::String ((int) amount.getValue()) + " %", lab, juce::Justification::centredRight);
 
-    auto tip = juce::Rectangle<float> ((float) resetBtn.getX(), (float) resetBtn.getBottom() + 20.0f,
-                                       (float) resetBtn.getWidth(), (float) (correctAllBtn.getY() - resetBtn.getBottom() - 36));
+    auto tip = juce::Rectangle<float> ((float) resetBtn.getX(), (float) resetBtn.getBottom() + 18.0f,
+                                       (float) resetBtn.getWidth(), (float) (audioCard.getY() - resetBtn.getBottom() - 46));
     g.setColour (muted);
-    g.setFont (sans (12.5f));
-    g.drawFittedText (juce::String::fromUTF8 ("Glisser une note : au demi-ton près\n"
-                                              "Alt + glisser : réglage fin, au cent près\n"
-                                              "Double-clic : rendre la note juste\n"
-                                              "Flèches haut / bas : ±1 demi-ton\n"
-                                              "Ctrl + molette : zoom · Alt + molette : hauteur\n"
-                                              "Clic sur une note : l'écouter\n"
-                                              "Clic sur le clavier : note de piano\n"
-                                              "Glisser sur la règle : zone de travail\n"
-                                              "Double-clic sur la zone (ou Z) : zoom dessus\n"
-                                              "Clic sur la règle : déplacer la lecture\n"
-                                              "A : avant / après · Échap : tout désélectionner"),
-                      tip.toNearestInt(), juce::Justification::topLeft, 12, 1.0f);
+    g.setFont (sans (12.0f));
+    g.drawFittedText (juce::String::fromUTF8 ("Glisser une note : au demi-ton · Alt : au cent\n"
+                                              "Clic sur une note : l'écouter · Double-clic : juste\n"
+                                              "Clavier : piano · Règle : zone de travail (Z : zoom)\n"
+                                              "Ctrl + molette : zoom · A : avant / après"),
+                      tip.toNearestInt(), juce::Justification::topLeft, 6, 1.0f);
+    g.setColour (muted);
+    g.setFont (sans (11.0f));
+    g.drawText (juce::String::fromUTF8 ("ENVOYER VERS LE DAW"), juce::Rectangle<float> ((float) audioCard.getX(), (float) audioCard.getY() - 22.0f, (float) audioCard.getWidth(), 16.0f),
+                juce::Justification::centredLeft);
 
     // ---- Barre d'état --------------------------------------------------------
     g.setColour (panel);
@@ -439,6 +599,13 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.setColour (muted);
     g.setFont (sans (12.5f));
     g.drawText (status, ft, juce::Justification::centredLeft);
+ if (toastTime > 0.0f)
+    {
+        g.setFont (sans (12.5f, true));
+        g.setColour (ok.withAlpha (juce::jlimit (0.0f, 1.0f, toastTime)));
+        g.drawText (toast, ft.withTrimmedRight (200.0f), juce::Justification::centredRight);
+    }
+    g.setColour (muted);
     g.setFont (mono (11.0f));
     g.drawText (processor.isStandalone() ? "AUTONOME" : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN")),
                 ft, juce::Justification::centredRight);
@@ -460,6 +627,8 @@ void SolfaEditor::timerCallback()
     for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn })
         b->tick (dt);
     captureBtn.setToggleState (capturing, juce::dontSendNotification);
+    for (auto* c : { &audioCard, &midiCard }) { c->setEnabled (ready); c->tick (dt); }
+    if (toastTime > 0.0f) { toastTime -= dt; repaint (footerArea); }
 
     roll.refresh();
     roll.tick (dt);

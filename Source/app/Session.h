@@ -89,7 +89,14 @@ public:
     void renderExtras (juce::AudioBuffer<float>& buffer, int numSamples) noexcept;
 
     // ---- Export -----------------------------------------------------------
-    bool exportTo (const juce::File& dest, const juce::String& format, juce::String& errorOut);
+    /** Exporte la version corrigée. `selectionOnly` : silence hors de la zone sélectionnée
+        (le fichier garde sa place sur la timeline : il démarre au début du projet). */
+    bool exportTo (const juce::File& dest, const juce::String& format, juce::String& errorOut, bool selectionOnly = false);
+    /** Exporte les notes (hauteur corrigée) en fichier MIDI, calé sur le début du projet. */
+    bool exportMidi (const juce::File& dest, juce::String& errorOut, bool selectionOnly = false);
+    /** Dossier des fichiers créés pour le glisser-déposer : Documents/Solfa Studio/Exports */
+    static juce::File exportsFolder();
+    std::atomic<double> hostBpm { 120.0 };
 
     // ---- Sauvegarde dans le projet du DAW ---------------------------------
     juce::ValueTree toState() const;
