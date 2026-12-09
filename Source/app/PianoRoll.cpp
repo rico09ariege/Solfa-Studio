@@ -125,7 +125,7 @@ void PianoRoll::tick (float dt)
     const float kp = smoothFactor (dt, 0.06f), kg = smoothFactor (dt, 0.09f);
     for (size_t i = 0; i < notes.size() && i < animPitch.size(); ++i)
     {
-        const float tp = notes[i].editedPitch();
+        const float tp = session.listenEdited.load() ? notes[i].editedPitch() : notes[i].pitchCenter;
         if (std::abs (tp - animPitch[i]) > 1.0e-3f) { animPitch[i] += (tp - animPitch[i]) * kp; moving = true; }
         else animPitch[i] = tp;
         if (appear[i] < 1.0f) { appear[i] = std::min (1.0f, appear[i] + dt / 0.32f); moving = true; }
@@ -215,6 +215,24 @@ void PianoRoll::clearSelection()
 {
     selection.clear();
     if (onSelectionChanged) onSelectionChanged();
+    repaint();
+}
+
+void PianoRoll::zoomToRange()
+{
+    if (! session.hasRange()) return;
+    const double sr = session.getSampleRate();
+    const double a = (double) session.rangeStart.load() / sr, b = (double) session.rangeEnd.load() / sr;
+    View v = target;
+    v.pxPerSec = (double) gridArea().getWidth() / ((b - a) * 1.08);
+    v.start = a - (b - a) * 0.04;
+    setTarget (v, false);
+}
+
+void PianoRoll::clearRange()
+{
+    session.rangeStart = -1;
+    session.rangeEnd = -1;
     repaint();
 }
 
@@ -363,7 +381,7 @@ void PianoRoll::paint (juce::Graphics& g)
         const float radius = b.getHeight() * 0.5f;
 
         // Fantôme : position d'origine
-        if (n.isEdited() || std::abs (animPitch[(size_t) i] - n.pitchCenter) > 0.02f)
+        if (session.listenEdited.load() && (n.isEdited() || std::abs (animPitch[(size_t) i] - n.pitchCenter) > 0.02f))
         {
             auto o = blobBounds (i, true);
             juce::Path p;
@@ -452,6 +470,32 @@ void PianoRoll::paint (juce::Graphics& g)
         g.drawText (label, chip, juce::Justification::centred, false);
     }
 
+    // ---- Zone sélectionnée : l'extérieur est assombri ----------------------
+    if (session.hasRange())
+    {
+        const float rx1 = secondsToX ((double) session.rangeStart.load() / sr);
+        const float rx2 = secondsToX ((double) session.rangeEnd.load() / sr);
+        g.setColour (juce::Colours::black.withAlpha (0.38f));
+        g.fillRect (area.withRight (rx1));
+        g.fillRect (area.withLeft (rx2));
+        g.setColour (accent2.withAlpha (0.5f));
+        g.fillRect (rx1, area.getY(), 1.0f, area.getHeight());
+        g.fillRect (rx2 - 1.0f, area.getY(), 1.0f, area.getHeight());
+    }
+
+    // ---- Mode « Avant » : on montre que l'on écoute l'original -------------
+    if (! session.listenEdited.load())
+    {
+        const auto txt = juce::String::fromUTF8 ("ÉCOUTE : ORIGINAL");
+        g.setFont (sans (12.0f, true));
+        const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), txt) + 22.0f;
+        juce::Rectangle<float> chip (area.getRight() - w - 14.0f, area.getY() + 12.0f, w, 24.0f);
+        g.setColour (text.withAlpha (0.92f));
+        g.fillRoundedRectangle (chip, 12.0f);
+        g.setColour (bg);
+        g.drawText (txt, chip, juce::Justification::centred, false);
+    }
+
     // ---- Tête de lecture -------------------------------------------------
     const float px = secondsToX (visualPlayheadSeconds());
     g.setColour (text.withAlpha (0.12f));
@@ -469,6 +513,15 @@ void PianoRoll::paint (juce::Graphics& g)
     g.setFont (mono (10.5f));
     g.saveState();
     g.reduceClipRegion (ruler.toNearestInt());
+    if (session.hasRange())
+    {
+        const float rx1 = secondsToX ((double) session.rangeStart.load() / sr);
+        const float rx2 = secondsToX ((double) session.rangeEnd.load() / sr);
+        g.setColour (accent2.withAlpha (0.22f));
+        g.fillRect (rx1, ruler.getY(), rx2 - rx1, ruler.getHeight() - 1.0f);
+        g.setColour (accent2);
+        g.fillRect (rx1, ruler.getBottom() - 4.0f, rx2 - rx1, 3.0f);
+    }
     for (double t = t0; t <= t1 + step; t += step)
     {
         const float x = secondsToX (t);
@@ -500,7 +553,7 @@ void PianoRoll::paint (juce::Graphics& g)
     {
         const float y = pitchToY ((float) m + 0.5f);
         const bool black = isBlackKey (m);
-        g.setColour (m == selPitch ? accent2.withAlpha (0.35f) : (black ? keyBlack : keyWhite));
+        g.setColour (m == pianoMidi ? accent : (m == selPitch ? accent2.withAlpha (0.35f) : (black ? keyBlack : keyWhite)));
         g.fillRect (keys.getX(), y, keys.getWidth(), sh);
         g.setColour (line.withAlpha (0.8f));
         g.fillRect (keys.getX(), y + sh - 0.5f, keys.getWidth(), 0.5f);
@@ -523,7 +576,10 @@ void PianoRoll::mouseMove (const juce::MouseEvent& e)
 {
     const int h = hitNote (e.position);
     if (h != hover) { hover = h; repaint(); }
-    setMouseCursor (h >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+    if (e.position.x < (float) keysWidth || e.position.y < (float) rulerHeight)
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    else
+        setMouseCursor (h >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
 }
 
 void PianoRoll::mouseExit (const juce::MouseEvent&)
@@ -540,8 +596,18 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
 
     if (e.position.y < (float) rulerHeight && e.position.x > (float) keysWidth)
     {
-        drag = Drag::scrub;
-        session.playhead = (int64_t) juce::jlimit (0.0, (double) session.getLength(), xToSeconds (e.position.x) * sr);
+        drag = Drag::ruler;
+        rulerMoved = false;
+        rulerDownSec = juce::jlimit (0.0, (double) session.getLength() / sr, xToSeconds (e.position.x));
+        return;
+    }
+
+    if (e.position.x < (float) keysWidth && e.position.y > (float) rulerHeight)
+    {
+        // Piano de référence
+        drag = Drag::piano;
+        pianoMidi = (int) std::lround (yToPitch (e.position.y));
+        session.pianoNoteOn (pianoMidi);
         repaint();
         return;
     }
@@ -549,6 +615,7 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     const int h = hitNote (e.position);
     if (h >= 0)
     {
+        session.startNotePreview (h, notes[(size_t) h].shift); // on entend la note tout de suite
         if (e.mods.isShiftDown())
         {
             if (selection.count (h)) selection.erase (h); else selection.insert (h);
@@ -581,10 +648,29 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
     const double sr = session.getSampleRate();
     switch (drag)
     {
-        case Drag::scrub:
-            session.playhead = (int64_t) juce::jlimit (0.0, (double) session.getLength(), xToSeconds (e.position.x) * sr);
+        case Drag::ruler:
+        {
+            if (std::abs (e.position.x - downPos.x) < 4.0f && ! rulerMoved) break;
+            rulerMoved = true;
+            const double t = juce::jlimit (0.0, (double) session.getLength() / sr, xToSeconds (e.position.x));
+            session.rangeStart = (int64_t) (std::min (t, rulerDownSec) * sr);
+            session.rangeEnd = (int64_t) (std::max (t, rulerDownSec) * sr);
             repaint();
             break;
+        }
+
+        case Drag::piano:
+        {
+            const int m = (int) std::lround (yToPitch (e.position.y));
+            if (m != pianoMidi)
+            {
+                session.pianoNoteOff (pianoMidi);
+                pianoMidi = m;
+                session.pianoNoteOn (m);
+                repaint();
+            }
+            break;
+        }
 
         case Drag::pan:
         {
@@ -608,6 +694,7 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
             for (int i : selection)
                 if (i < (int) notes.size())
                     notes[(size_t) i].shift = juce::jlimit (-24.0f, 24.0f, dragStartShifts[(size_t) i] + delta);
+            session.setPreviewShift (notes[(size_t) dragAnchor].shift); // le son suit le geste
             if (onSelectionChanged) onSelectionChanged();
             repaint();
             break;
@@ -616,8 +703,22 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
-void PianoRoll::mouseUp (const juce::MouseEvent&)
+void PianoRoll::mouseUp (const juce::MouseEvent& e)
 {
+    const double sr = session.getSampleRate();
+    if (drag == Drag::ruler && ! rulerMoved)
+    {
+        // simple clic sur la règle : on place la lecture
+        session.playhead = (int64_t) (rulerDownSec * sr);
+        juce::ignoreUnused (e);
+        repaint();
+    }
+    if (drag == Drag::piano)
+    {
+        session.pianoNoteOff (pianoMidi);
+        pianoMidi = -1;
+    }
+    session.stopNotePreview();
     if (drag == Drag::notes)
     {
         std::vector<int> idx;
@@ -638,6 +739,15 @@ void PianoRoll::mouseUp (const juce::MouseEvent&)
 
 void PianoRoll::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (e.position.y < (float) rulerHeight && e.position.x > (float) keysWidth)
+    {
+        // Double-clic sur la règle : zoom sur la zone, ou l'efface si on clique en dehors
+        const auto t = (int64_t) (xToSeconds (e.position.x) * session.getSampleRate());
+        if (session.hasRange() && t >= session.rangeStart.load() && t <= session.rangeEnd.load()) zoomToRange();
+        else { clearRange(); fitAll(); }
+        return;
+    }
+    if (e.position.x < (float) keysWidth) return;
     const int h = hitNote (e.position);
     if (h < 0) { fitAll(); return; }
     if (! selection.count (h)) selection = { h };

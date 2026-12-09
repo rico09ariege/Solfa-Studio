@@ -62,6 +62,7 @@ private:
     void chooseFile();
     void chooseExport();
     void togglePlay();
+    void updateAB();
     void correctNotes (bool allNotes);
     void resetSelection();
     void nudgeSelection (float semis);

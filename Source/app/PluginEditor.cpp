@@ -212,15 +212,13 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     for (auto* b : { &beforeBtn, &afterBtn })
     {
         addAndMakeVisible (b);
-        b->setClickingTogglesState (true);
-        b->setRadioGroupId (1);
         b->setWantsKeyboardFocus (false);
     }
-    beforeBtn.setTooltip (juce::CharPointer_UTF8 ("Écouter la prise d'origine"));
-    afterBtn.setTooltip (juce::CharPointer_UTF8 ("Écouter la version corrigée"));
-    afterBtn.setToggleState (true, juce::dontSendNotification);
-    beforeBtn.onClick = [this] { session.listenEdited = ! beforeBtn.getToggleState(); };
-    afterBtn.onClick = [this] { session.listenEdited = afterBtn.getToggleState(); };
+    beforeBtn.setTooltip (juce::String::fromUTF8 ("Écouter la prise d'origine (touche A)"));
+    afterBtn.setTooltip (juce::String::fromUTF8 ("Écouter la version corrigée (touche A)"));
+    beforeBtn.onClick = [this] { session.listenEdited = false; updateAB(); };
+    afterBtn.onClick = [this] { session.listenEdited = true; updateAB(); };
+    updateAB();
 
     addAndMakeVisible (exportBtn);
     exportBtn.setColour (juce::TextButton::buttonColourId, text);
@@ -409,8 +407,13 @@ void SolfaEditor::paint (juce::Graphics& g)
                                               "Double-clic : rendre la note juste\n"
                                               "Flèches haut / bas : ±1 demi-ton\n"
                                               "Ctrl + molette : zoom · Alt + molette : hauteur\n"
-                                              "Clic sur la règle : déplacer la lecture"),
-                      tip.toNearestInt(), juce::Justification::topLeft, 8, 1.0f);
+                                              "Clic sur une note : l'écouter\n"
+                                              "Clic sur le clavier : note de piano\n"
+                                              "Glisser sur la règle : zone de travail\n"
+                                              "Double-clic sur la zone (ou Z) : zoom dessus\n"
+                                              "Clic sur la règle : déplacer la lecture\n"
+                                              "A : avant / après · Échap : tout désélectionner"),
+                      tip.toNearestInt(), juce::Justification::topLeft, 12, 1.0f);
 
     // ---- Barre d'état --------------------------------------------------------
     g.setColour (panel);
@@ -485,6 +488,8 @@ void SolfaEditor::timerCallback()
         session.setShifts ({ 1 }, { 1.0f });
         roll.fitAll();
         roll.selectOnly (1);
+        session.rangeStart = (int64_t) (0.75 * session.getSampleRate());
+        session.rangeEnd = (int64_t) (3.6 * session.getSampleRate());
     }
    #endif
 }
@@ -568,6 +573,14 @@ void SolfaEditor::nudgeSelection (float semis)
         session.setShifts (idx, vals, true, "Transposer");
 }
 
+void SolfaEditor::updateAB()
+{
+    const bool edited = session.listenEdited.load();
+    beforeBtn.setToggleState (! edited, juce::dontSendNotification);
+    afterBtn.setToggleState (edited, juce::dontSendNotification);
+    roll.repaint();
+}
+
 void SolfaEditor::togglePlay()
 {
     if (session.getState() != Session::State::ready) return;
@@ -591,7 +604,9 @@ bool SolfaEditor::keyPressed (const juce::KeyPress& k)
     if (k == juce::KeyPress::downKey)                          { nudgeSelection (mods.isAltDown() ? -0.1f : -1.0f); return true; }
     if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { resetSelection(); return true; }
     if (k == juce::KeyPress::homeKey)                          { session.playhead = 0; return true; }
-    if (k == juce::KeyPress::escapeKey)                        { roll.clearSelection(); return true; }
+    if (k == juce::KeyPress::escapeKey)                        { roll.clearSelection(); roll.clearRange(); return true; }
+    if (k.getKeyCode() == 'A' && ! cmd)                        { session.listenEdited = ! session.listenEdited.load(); updateAB(); return true; }
+    if (k.getKeyCode() == 'Z' && ! cmd)                        { roll.zoomToRange(); return true; }
     if (k.getKeyCode() == 'F' && ! cmd)                        { roll.fitAll(); return true; }
     return false;
 }

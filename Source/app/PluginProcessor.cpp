@@ -27,9 +27,10 @@ bool SolfaProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     return layouts.getMainInputChannelSet().isDisabled() || layouts.getMainInputChannelSet() == out;
 }
 
-void SolfaProcessor::prepareToPlay (double sampleRate, int)
+void SolfaProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     session.setProcessingSampleRate (sampleRate);
+    session.prepareRealtime (sampleRate, samplesPerBlock);
 }
 
 void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -42,6 +43,7 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     {
         if (! ready || ! session.renderPlayback (buffer, n))
             buffer.clear(); // logiciel autonome : jamais de retour micro vers les enceintes
+        session.renderExtras (buffer, n); // aperçu de note + piano de référence
         return;
     }
 
@@ -70,7 +72,10 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 
     if (! ready)
+    {
+        session.renderExtras (buffer, n);
         return; // rien de chargé : la piste passe telle quelle
+    }
 
     // ---- Lecture calée sur le projet ---------------------------------------
     if (followHost.load() && hostPlaying && hostPos >= 0)
@@ -87,6 +92,7 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     // ---- Lecture interne (bouton Lecture de Solfa) --------------------------
     if (session.playing.load())
         session.renderPlayback (buffer, n);
+    session.renderExtras (buffer, n);
 }
 
 juce::AudioProcessorEditor* SolfaProcessor::createEditor()

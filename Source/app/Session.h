@@ -73,6 +73,21 @@ public:
     int64_t getContentStart() const noexcept { return contentStart.load(); }
     bool isFromCapture() const noexcept { return fromCapture.load(); }
 
+    // ---- Zone de travail (sélection sur la règle) ---------------------------
+    std::atomic<int64_t> rangeStart { -1 }, rangeEnd { -1 };
+    bool hasRange() const noexcept { return rangeStart.load() >= 0 && rangeEnd.load() > rangeStart.load(); }
+
+    // ---- Écoute directe : aperçu d'une note, piano de référence -----------
+    void prepareRealtime (double sampleRate, int maxBlockSize);
+    /** Joue la note (audio d'origine) en boucle, transposée de `shift` demi-tons. */
+    void startNotePreview (int noteIndex, float shift);
+    void setPreviewShift (float shift) noexcept { previewShift = shift; }
+    void stopNotePreview() noexcept { previewStop = true; }
+    void pianoNoteOn (int midi) noexcept;
+    void pianoNoteOff (int midi) noexcept;
+    /** Thread audio : ajoute l'aperçu et le piano au buffer. */
+    void renderExtras (juce::AudioBuffer<float>& buffer, int numSamples) noexcept;
+
     // ---- Export -----------------------------------------------------------
     bool exportTo (const juce::File& dest, const juce::String& format, juce::String& errorOut);
 
@@ -115,6 +130,12 @@ private:
     std::vector<std::pair<double, float>> pendingEdits; // (secondes, décalage)
 
     class ShiftAction;
+    struct Realtime;
+    std::unique_ptr<Realtime> rt;
+    std::atomic<int> previewRequest { 0 };
+    std::atomic<int64_t> previewSegStart { 0 }, previewSegEnd { 0 };
+    std::atomic<float> previewShift { 0.0f };
+    std::atomic<bool> previewStop { false };
 
     // Capture : blocs de 5 s alloués à l'avance par le thread de travail
     static constexpr int kMaxCaptureBlocks = 720; // 60 minutes

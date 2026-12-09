@@ -4,6 +4,8 @@
 #include "NoteSegmenter.h"
 #include "PitchAnalyzer.h"
 
+#include <signalsmith-stretch/signalsmith-stretch.h>
+
 #include <cmath>
 
 namespace solfa
@@ -12,6 +14,63 @@ namespace solfa
 static constexpr double kMaxSeconds = 30.0 * 60.0;              // 30 minutes max
 static constexpr juce::int64 kMaxFileBytes = 2LL * 1024 * 1024 * 1024; // 2 Go
 static constexpr float kMaxShift = 24.0f;                        // ± 2 octaves
+
+//==============================================================================
+struct Session::Realtime
+{
+    double sr = 48000.0;
+    int maxBlock = 512;
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    std::vector<std::vector<float>> in, out;
+    std::vector<float*> inPtr, outPtr;
+
+    // Aperçu de note (état du thread audio)
+    int seenRequest = 0;
+    bool active = false, stopping = false;
+    int64_t pos = 0, segStart = 0, segEnd = 0;
+    float gain = 0.0f, shift = 0.0f;
+
+    // Piano de référence
+    struct Voice { int midi = -1; bool on = false, releasing = false; double t = 0.0, relT = 0.0; double phase[10] {}; double inc[10] {}; float amp[10] {}; float decay[10] {}; };
+    std::array<Voice, 8> voices;
+    juce::AbstractFifo fifo { 64 };
+    std::array<int, 64> events {};
+    juce::Random rng;
+
+    void prepare (double rate, int block)
+    {
+        sr = rate;
+        maxBlock = std::max (64, block);
+        stretch.presetCheaper (2, (float) rate);
+        const int need = std::max (maxBlock, stretch.inputLatency() + 64);
+        in.assign (2, std::vector<float> ((size_t) need));
+        out.assign (2, std::vector<float> ((size_t) need));
+        inPtr = { in[0].data(), in[1].data() };
+        outPtr = { out[0].data(), out[1].data() };
+        active = false;
+    }
+
+    void startVoice (int midi)
+    {
+        Voice* v = &voices[0];
+        for (auto& c : voices) if (! c.on) { v = &c; break; }
+        *v = Voice{};
+        v->midi = midi;
+        v->on = true;
+        const double f = 440.0 * std::pow (2.0, (midi - 69) / 12.0);
+        const double B = 0.00035; // légère inharmonicité, comme une vraie corde de piano
+        for (int k = 0; k < 10; ++k)
+        {
+            const double n = k + 1;
+            const double fk = n * f * std::sqrt (1.0 + B * n * n);
+            v->inc[k] = fk < sr * 0.45 ? 2.0 * juce::MathConstants<double>::pi * fk / sr : 0.0;
+            v->amp[k] = (float) (std::pow (n, -1.15) * (k == 0 ? 1.0 : 0.85));
+            v->decay[k] = (float) (0.9 + 0.45 * n + f / 900.0);
+            v->phase[k] = rng.nextDouble() * 0.2;
+        }
+    }
+};
+
 
 //==============================================================================
 class Session::ShiftAction : public juce::UndoableAction
@@ -310,6 +369,135 @@ void Session::doRender()
 }
 
 //==============================================================================
+//==============================================================================
+// Écoute directe
+//==============================================================================
+void Session::prepareRealtime (double sr, int maxBlock)
+{
+    auto r = std::make_unique<Realtime>();
+    r->prepare (sr, maxBlock);
+    rt = std::move (r); // appelé quand l'audio est arrêté (prepareToPlay)
+}
+
+void Session::startNotePreview (int noteIndex, float shift)
+{
+    std::lock_guard<std::mutex> l (dataMutex);
+    if (noteIndex < 0 || noteIndex >= (int) notes.size())
+        return;
+    previewSegStart = notes[(size_t) noteIndex].start;
+    previewSegEnd = notes[(size_t) noteIndex].end;
+    previewShift = shift;
+    previewStop = false;
+    ++previewRequest;
+}
+
+void Session::pianoNoteOn (int midi) noexcept
+{
+    if (rt == nullptr) return;
+    int s1, n1, s2, n2;
+    rt->fifo.prepareToWrite (1, s1, n1, s2, n2);
+    if (n1 > 0) { rt->events[(size_t) s1] = midi; rt->fifo.finishedWrite (1); }
+}
+
+void Session::pianoNoteOff (int midi) noexcept
+{
+    pianoNoteOn (-midi - 1);
+}
+
+void Session::renderExtras (juce::AudioBuffer<float>& buffer, int numSamples) noexcept
+{
+    auto* r = rt.get();
+    if (r == nullptr || numSamples <= 0)
+        return;
+    const int outCh = buffer.getNumChannels();
+    const double sr = r->sr;
+
+    // ---- Piano -------------------------------------------------------------
+    int s1, n1, s2, n2;
+    const int ready = r->fifo.getNumReady();
+    r->fifo.prepareToRead (ready, s1, n1, s2, n2);
+    auto handle = [r] (int e)
+    {
+        if (e >= 0) r->startVoice (e);
+        else for (auto& v : r->voices) if (v.on && v.midi == -e - 1 && ! v.releasing) v.releasing = true;
+    };
+    for (int i = 0; i < n1; ++i) handle (r->events[(size_t) (s1 + i)]);
+    for (int i = 0; i < n2; ++i) handle (r->events[(size_t) (s2 + i)]);
+    r->fifo.finishedRead (n1 + n2);
+
+    for (auto& v : r->voices)
+    {
+        if (! v.on) continue;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const double att = std::min (1.0, v.t / 0.004);
+            double s = 0.0;
+            for (int k = 0; k < 10; ++k)
+            {
+                if (v.inc[k] <= 0.0) continue;
+                s += v.amp[k] * std::exp (-v.t * v.decay[k]) * std::sin (v.phase[k]);
+                v.phase[k] += v.inc[k];
+            }
+            // petit choc du marteau
+            if (v.t < 0.006) s += (r->rng.nextFloat() * 2.0f - 1.0f) * 0.15 * (1.0 - v.t / 0.006);
+            double g = att * 0.16;
+            if (v.releasing) { g *= std::exp (-v.relT / 0.09); v.relT += 1.0 / sr; }
+            const float out = (float) (s * g);
+            for (int c = 0; c < outCh; ++c) buffer.addSample (c, i, out);
+            v.t += 1.0 / sr;
+        }
+        if (v.t > 6.0 || (v.releasing && v.relT > 0.6)) v.on = false;
+    }
+
+    // ---- Aperçu d'une note (avec transposition en temps réel) ---------------
+    const int req = previewRequest.load();
+    if (req != r->seenRequest)
+    {
+        r->seenRequest = req;
+        r->segStart = previewSegStart.load();
+        r->segEnd = previewSegEnd.load();
+        r->pos = r->segStart;
+        r->shift = previewShift.load();
+        r->gain = 0.0f;
+        r->stopping = false;
+        r->active = r->segEnd > r->segStart + 64;
+        r->stretch.reset();
+    }
+    if (! r->active)
+        return;
+    if (previewStop.exchange (false))
+        r->stopping = true;
+
+    const juce::SpinLock::ScopedTryLockType sl (playLock);
+    if (! sl.isLocked() || playOriginal == nullptr || numSamples > (int) r->in[0].size())
+        return;
+    const AudioData& d = *playOriginal;
+    const int64_t len = d.length();
+    if (r->segEnd > len) { r->active = false; return; }
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        for (int c = 0; c < 2; ++c)
+            r->in[(size_t) c][(size_t) i] = d.channels[(size_t) std::min (c, d.numChannels() - 1)][(size_t) r->pos];
+        if (++r->pos >= r->segEnd) r->pos = r->segStart; // la note tourne en boucle tant qu'on la tient
+    }
+    const float targetShift = listenEdited.load() ? previewShift.load() : 0.0f;
+    r->shift += (targetShift - r->shift) * 0.5f;
+    r->stretch.setTransposeSemitones (r->shift);
+    r->stretch.process (r->inPtr.data(), numSamples, r->outPtr.data(), numSamples);
+
+    const float step = 1.0f / (float) (0.03 * sr);
+    for (int i = 0; i < numSamples; ++i)
+    {
+        r->gain = r->stopping ? std::max (0.0f, r->gain - step) : std::min (1.0f, r->gain + step);
+        for (int c = 0; c < outCh; ++c)
+            buffer.addSample (c, i, r->out[(size_t) std::min (c, 1)][(size_t) i] * r->gain);
+    }
+    if (r->stopping && r->gain <= 0.0f)
+        r->active = false;
+}
+
+//==============================================================================
 bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
 {
     const juce::SpinLock::ScopedTryLockType sl (playLock);
@@ -326,12 +514,17 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
 
     const int64_t len = d->length();
     int64_t pos = playhead.load();
+    const bool ranged = hasRange();
+    const int64_t loopStart = ranged ? rangeStart.load() : 0;
+    const int64_t loopEnd = ranged ? std::min (len, rangeEnd.load()) : len;
+    if (ranged && (pos < loopStart || pos >= loopEnd))
+        pos = loopStart; // la lecture reste dans la zone sélectionnée
     const int outCh = buffer.getNumChannels();
     for (int i = 0; i < numSamples; ++i)
     {
-        if (pos >= len)
+        if (pos >= loopEnd)
         {
-            if (loop.load()) pos = 0;
+            if (loop.load() || ranged) pos = loopStart;
             else { playing = false; break; }
         }
         for (int c = 0; c < outCh; ++c)

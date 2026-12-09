@@ -17,7 +17,11 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - **Piano-roll** avec noms de notes en français (Do3 = do du milieu du piano), courbe de la voix et vibrato visibles
 - **Glisser une note** : elle s'aimante au demi-ton ; **Alt + glisser** : réglage fin au cent près
 - **Double-clic** : rend la note juste · **Corriger toute la piste** avec une force réglable (0–100 %)
-- Écoute **Avant / Après**, lecture en boucle, annuler / rétablir (Ctrl+Z / Ctrl+Y)
+- Écoute **Avant / Après** (touche A) : les notes reviennent visuellement à leur place d'origine
+- **Clic sur une note** : tu l'entends, et en la glissant tu entends le son se transposer en direct
+- **Piano de référence** : clic sur le clavier à gauche pour entendre la note juste
+- **Zone de travail** : glisser sur la règle du temps pour sélectionner un passage (lecture en boucle dedans), double-clic dessus ou touche Z pour zoomer
+- Lecture en boucle, annuler / rétablir (Ctrl+Z / Ctrl+Y)
 - **Export** WAV 24 bits, AIFF, FLAC ou OGG
 - Dans un DAW : **capture de la piste** — insère Solfa en premier effet de ta piste, lance la lecture du passage, arrête : Solfa analyse aussitôt. Ensuite, la version corrigée est jouée à sa place sur la timeline, et les corrections sont **sauvegardées avec le projet** (l'audio capturé est rangé dans `Documents/Solfa Studio/Captures`)
 - Interface animée en douceur : zoom, défilement, déplacement des notes, sélection, tête de lecture fluide

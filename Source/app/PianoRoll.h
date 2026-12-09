@@ -28,6 +28,8 @@ public:
     void selectAll();
     void selectOnly (int index);
     void clearSelection();
+    void zoomToRange();
+    void clearRange();
     std::function<void()> onSelectionChanged;
 
     void paint (juce::Graphics&) override;
@@ -82,7 +84,10 @@ private:
 
     // Interaction
     std::set<int> selection;
-    enum class Drag { none, notes, pan, scrub } drag = Drag::none;
+    enum class Drag { none, notes, pan, ruler, piano } drag = Drag::none;
+    int pianoMidi = -1;
+    double rulerDownSec = 0.0;
+    bool rulerMoved = false;
     int dragAnchor = -1;
     std::vector<float> dragStartShifts;
     juce::Point<float> downPos;
