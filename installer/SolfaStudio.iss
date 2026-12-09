@@ -25,6 +25,9 @@ WizardStyle=modern
 DisableProgramGroupPage=yes
 UninstallDisplayName={#AppName}
 LicenseFile=..\LICENSE
+; Si REAPER (ou Solfa) utilise encore le plugin, l'installateur propose de le fermer
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
