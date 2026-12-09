@@ -1,0 +1,97 @@
+// Solfa Studio — fenêtre principale
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#pragma once
+
+#include "PianoRoll.h"
+#include "PluginProcessor.h"
+#include "Theme.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+/** Bouton à icône vectorielle (lecture, stop, boucle, annuler…). */
+class IconButton : public juce::Button
+{
+public:
+    enum class Icon { play, pause, stop, loop, undo, redo, open, fit };
+    IconButton (const juce::String& name, Icon i, bool primary = false);
+    void setIcon (Icon i) { icon = i; repaint(); }
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+private:
+    Icon icon;
+    bool primary;
+};
+
+/** Écran d'accueil : zone de dépôt et progression de l'analyse. */
+class EmptyState : public juce::Component
+{
+public:
+    explicit EmptyState (solfa::Session& s);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    juce::TextButton openButton { "Ouvrir un fichier audio" };
+    bool dragHover = false;
+private:
+    solfa::Session& session;
+};
+
+class SolfaEditor : public juce::AudioProcessorEditor,
+                    public juce::FileDragAndDropTarget,
+                    private juce::Timer
+{
+public:
+    explicit SolfaEditor (SolfaProcessor&);
+    ~SolfaEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
+
+private:
+    void timerCallback() override;
+    void openFile (const juce::File&);
+    void chooseFile();
+    void chooseExport();
+    void togglePlay();
+    void correctNotes (bool allNotes);
+    void resetSelection();
+    void nudgeSelection (float semis);
+    void updateInspector();
+    void showError (const juce::String&);
+
+    SolfaProcessor& processor;
+    solfa::Session& session;
+    solfa::theme::LookAndFeel lnf;
+
+    solfa::PianoRoll roll;
+    EmptyState empty;
+
+    IconButton openBtn { "Ouvrir un fichier", IconButton::Icon::open };
+    IconButton playBtn { "Lecture / pause (espace)", IconButton::Icon::play, true };
+    IconButton stopBtn { juce::String::fromUTF8 ("Revenir au début"), IconButton::Icon::stop };
+    IconButton loopBtn { "Lecture en boucle", IconButton::Icon::loop };
+    IconButton undoBtn { "Annuler (Ctrl+Z)", IconButton::Icon::undo };
+    IconButton redoBtn { juce::String::fromUTF8 ("Rétablir (Ctrl+Y)"), IconButton::Icon::redo };
+    IconButton fitBtn  { "Tout afficher (F)", IconButton::Icon::fit };
+    juce::TextButton beforeBtn { "Avant" }, afterBtn { juce::String::fromUTF8 ("Après") };
+    juce::TextButton exportBtn { "Exporter" };
+    juce::TextButton followBtn { "Suivre le DAW" };
+
+    juce::Slider amount;
+    juce::TextButton correctSelBtn { juce::String::fromUTF8 ("Corriger la sélection") };
+    juce::TextButton correctAllBtn { "Corriger toute la piste" };
+    juce::TextButton resetBtn { juce::String::fromUTF8 ("Remettre la sélection d'origine") };
+
+    juce::TooltipWindow tooltips { this, 600 };
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    juce::Rectangle<int> headerArea, inspectorArea, footerArea;
+    juce::String selTitle, selCents, selInfo;
+    uint32_t lastVersion = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SolfaEditor)
+};

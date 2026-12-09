@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "Renderer.h"
+
+#include <signalsmith-stretch/signalsmith-stretch.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace solfa
+{
+
+static constexpr double kPadSeconds = 0.15;   // marge autour d'une zone
+static constexpr double kMergeSeconds = 0.25; // zones plus proches : fusionnées
+static constexpr double kFadeSeconds = 0.03;  // fondu d'entrée/sortie
+static constexpr double kRampSeconds = 0.012; // transition entre deux notes
+
+std::vector<RenderRegion> Renderer::findRegions (const std::vector<Note>& notes,
+                                                 double sr, int64_t total)
+{
+    std::vector<RenderRegion> out;
+    const auto pad = (int64_t) (kPadSeconds * sr);
+    const auto merge = (int64_t) (kMergeSeconds * sr);
+
+    for (int i = 0; i < (int) notes.size(); ++i)
+    {
+        const auto& n = notes[(size_t) i];
+        if (! n.isEdited())
+            continue;
+        RenderRegion r { std::max<int64_t> (0, n.start - pad), std::min (total, n.end + pad), i, i };
+        if (! out.empty() && r.start <= out.back().end + merge)
+        {
+            out.back().end = std::max (out.back().end, r.end);
+            out.back().lastNote = i;
+        }
+        else
+        {
+            out.push_back (r);
+        }
+    }
+
+    // Inclure les notes non modifiées situées dans une zone (elles restent à 0)
+    for (auto& r : out)
+    {
+        while (r.firstNote > 0 && notes[(size_t) r.firstNote - 1].end > r.start)
+            --r.firstNote;
+        while (r.lastNote + 1 < (int) notes.size() && notes[(size_t) r.lastNote + 1].start < r.end)
+            ++r.lastNote;
+    }
+    return out;
+}
+
+float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
+                         int64_t t, double sr)
+{
+    // Points de contrôle : 0 aux bords de la zone, palier sur chaque note
+    struct P { double t; float v; };
+    P prev { (double) r.start, 0.0f };
+    const double ramp = kRampSeconds * sr;
+
+    for (int i = r.firstNote; i <= r.lastNote; ++i)
+    {
+        const auto& n = notes[(size_t) i];
+        const double len = (double) (n.end - n.start);
+        const double rr = std::min (ramp, len * 0.25);
+        const P a { (double) n.start + rr, n.shift };
+        const P b { (double) n.end - rr, n.shift };
+
+        if ((double) t < a.t)
+        {
+            const double span = a.t - prev.t;
+            const double k = span > 0.0 ? ((double) t - prev.t) / span : 1.0;
+            return (float) (prev.v + (a.v - prev.v) * std::clamp (k, 0.0, 1.0));
+        }
+        if ((double) t <= b.t)
+            return n.shift;
+        prev = b;
+    }
+
+    const double span = (double) r.end - prev.t;
+    const double k = span > 0.0 ? ((double) t - prev.t) / span : 1.0;
+    return (float) (prev.v * (1.0 - std::clamp (k, 0.0, 1.0)));
+}
+
+void Renderer::renderRegion (const AudioData& src, const std::vector<Note>& notes,
+                             const RenderRegion& r, AudioData& dst)
+{
+    const int C = src.numChannels();
+    const int64_t total = src.length();
+    if (C == 0 || r.end <= r.start || dst.numChannels() != C || dst.length() != total)
+        return;
+
+    const double sr = src.sampleRate;
+    const int64_t S = r.end - r.start;
+
+    // Fréquence de référence pour la conservation des formants
+    std::vector<float> f0s;
+    for (int i = r.firstNote; i <= r.lastNote; ++i)
+        f0s.push_back (midiToHz (notes[(size_t) i].pitchCenter));
+    std::sort (f0s.begin(), f0s.end());
+    const float baseHz = f0s.empty() ? 200.0f : f0s[f0s.size() / 2];
+
+    signalsmith::stretch::SignalsmithStretch<float> st;
+    st.presetDefault (C, (float) sr);
+    st.setFormantFactor (1.0f, true);
+    st.setFormantBase (baseHz / (float) sr);
+
+    const int Lin = st.inputLatency();
+    const int Lout = st.outputLatency();
+    constexpr int B = 128;
+
+    auto read = [&] (int c, int64_t idx) -> float
+    {
+        const int64_t a = r.start + idx;
+        return (a >= 0 && a < total) ? src.channels[(size_t) c][(size_t) a] : 0.0f;
+    };
+
+    std::vector<std::vector<float>> inBuf ((size_t) C, std::vector<float> ((size_t) std::max (B, Lin)));
+    std::vector<std::vector<float>> outBuf ((size_t) C, std::vector<float> ((size_t) std::max (B, Lout)));
+    std::vector<float*> inPtr ((size_t) C), outPtr ((size_t) C);
+    for (int c = 0; c < C; ++c)
+    {
+        inPtr[(size_t) c] = inBuf[(size_t) c].data();
+        outPtr[(size_t) c] = outBuf[(size_t) c].data();
+    }
+
+    std::vector<std::vector<float>> proc ((size_t) C);
+    for (auto& p : proc)
+        p.reserve ((size_t) (S + Lout + B));
+
+    // Amorçage : le temps de traitement démarre au début de la zone
+    for (int c = 0; c < C; ++c)
+        for (int i = 0; i < Lin; ++i)
+            inBuf[(size_t) c][(size_t) i] = read (c, i);
+    st.seek (inPtr.data(), Lin, 1.0);
+
+    int64_t pos = Lin;
+    for (int64_t t = 0; t < S; t += B)
+    {
+        const int n = (int) std::min<int64_t> (B, S - t);
+        st.setTransposeSemitones (shiftAt (notes, r, r.start + t + n / 2, sr));
+        for (int c = 0; c < C; ++c)
+            for (int i = 0; i < n; ++i)
+                inBuf[(size_t) c][(size_t) i] = read (c, pos + i);
+        st.process (inPtr.data(), n, outPtr.data(), n);
+        for (int c = 0; c < C; ++c)
+            proc[(size_t) c].insert (proc[(size_t) c].end(), outBuf[(size_t) c].begin(), outBuf[(size_t) c].begin() + n);
+        pos += n;
+    }
+
+    // Vidage de la fin
+    for (int c = 0; c < C; ++c)
+        for (int i = 0; i < Lin; ++i)
+            inBuf[(size_t) c][(size_t) i] = read (c, pos + i);
+    st.setTransposeSemitones (0.0f);
+    st.process (inPtr.data(), Lin, outPtr.data(), Lin);
+    for (int c = 0; c < C; ++c)
+        proc[(size_t) c].insert (proc[(size_t) c].end(), outBuf[(size_t) c].begin(), outBuf[(size_t) c].begin() + Lin);
+    st.flush (outPtr.data(), Lout);
+    for (int c = 0; c < C; ++c)
+        proc[(size_t) c].insert (proc[(size_t) c].end(), outBuf[(size_t) c].begin(), outBuf[(size_t) c].begin() + Lout);
+
+    // Le résultat est en retard de Lout échantillons : on recale et on fond-enchaîne
+    const auto fade = std::max<int64_t> (1, std::min<int64_t> ((int64_t) (kFadeSeconds * sr), S / 4));
+    for (int c = 0; c < C; ++c)
+    {
+        auto& d = dst.channels[(size_t) c];
+        const auto& o = src.channels[(size_t) c];
+        const auto& p = proc[(size_t) c];
+        for (int64_t t = 0; t < S; ++t)
+        {
+            const size_t k = (size_t) (t + Lout);
+            if (k >= p.size())
+                break;
+            float g = 1.0f;
+            if (t < fade)
+                g = (float) t / (float) fade;
+            else if (t >= S - fade)
+                g = (float) (S - 1 - t) / (float) fade;
+            const size_t a = (size_t) (r.start + t);
+            d[a] = o[a] * (1.0f - g) + p[k] * g;
+        }
+    }
+}
+
+void Renderer::renderAll (const AudioData& src, const std::vector<Note>& notes, AudioData& dst)
+{
+    dst = src;
+    for (const auto& r : findRegions (notes, src.sampleRate, src.length()))
+        renderRegion (src, notes, r, dst);
+}
+
+} // namespace solfa

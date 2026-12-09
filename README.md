@@ -1,0 +1,76 @@
+# Solfa Studio
+
+**Chaque note à sa juste place.**
+
+Solfa Studio est un éditeur de justesse note par note, dans l'esprit des grands correcteurs vocaux : il analyse une prise de voix (ou d'un instrument seul), affiche chaque note sous forme de « blob » sur un piano-roll, et te laisse les déplacer, les rendre justes ou les transposer — en gardant le timbre naturel de la voix.
+
+Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dans ton DAW : REAPER, Cubase, Ableton Live, FL Studio, Logic…
+
+![Solfa Studio](docs/capture-v0.1.png)
+
+> Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
+
+## Ce que fait la version 0.1
+
+- Ouverture d'un fichier **WAV, AIFF, FLAC, OGG ou MP3** (bouton ou glisser-déposer)
+- **Analyse automatique** des notes (voix ou instrument monophonique)
+- **Piano-roll** avec noms de notes en français (Do3 = do du milieu du piano), courbe de la voix et vibrato visibles
+- **Glisser une note** : elle s'aimante au demi-ton ; **Alt + glisser** : réglage fin au cent près
+- **Double-clic** : rend la note juste · **Corriger toute la piste** avec une force réglable (0–100 %)
+- Écoute **Avant / Après**, lecture en boucle, annuler / rétablir (Ctrl+Z / Ctrl+Y)
+- **Export** WAV 24 bits, AIFF, FLAC ou OGG
+- Dans un DAW : la lecture suit le curseur du projet, et les corrections sont **sauvegardées avec le projet**
+
+Le changement de hauteur conserve les formants (le timbre) et ne recalcule que les zones modifiées : le reste de l'audio reste **intact, bit pour bit**.
+
+### Limites connues (honnêtement)
+
+- Une seule voix à la fois (monophonique). Les accords ne sont pas séparés.
+- En plugin, le fichier est calé **au début du projet**. L'intégration directe avec la piste du DAW (ARA) est prévue.
+- Pas d'export MP3 (l'import MP3 fonctionne).
+- Les installateurs ne sont pas signés : Windows et macOS afficheront un avertissement au premier lancement.
+
+## Raccourcis
+
+| Geste | Action |
+|---|---|
+| Glisser une note | La déplacer, au demi-ton près |
+| Alt + glisser | Réglage fin, au cent près |
+| Double-clic sur une note | La rendre juste |
+| ↑ / ↓ | ±1 demi-ton (Alt : ±10 cents) |
+| Suppr | Remettre la note d'origine |
+| Espace | Lecture / pause |
+| Ctrl + molette | Zoom horizontal · Alt + molette : zoom vertical |
+| Clic sur la règle | Déplacer la lecture |
+| F | Tout afficher |
+
+## Installer
+
+Télécharge l'installateur dans l'onglet **Releases** (ou dans le dernier passage réussi de l'onglet *Actions*) :
+
+- **Windows** : `SolfaStudio-…-Windows-Setup.exe` — installe le logiciel et le plugin VST3 dans `C:\Program Files\Common Files\VST3`. Si Windows affiche « Windows a protégé votre ordinateur », clique sur *Informations complémentaires* puis *Exécuter quand même*.
+- **macOS** : `SolfaStudio-…-macOS.pkg` — installe le logiciel, le VST3 et l'AU. Si macOS bloque l'ouverture : clic droit sur le fichier → *Ouvrir*.
+
+Ensuite, dans REAPER : *Options → Preferences → Plug-ins → VST → Re-scan*, puis ajoute **Solfa Studio** sur ta piste.
+
+## Compiler soi-même
+
+Il faut CMake 3.24+ et un compilateur C++17 (Visual Studio 2022, Xcode ou GCC/Clang).
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+./build/solfa_tests   # tests du moteur audio
+```
+
+Les dépendances (JUCE 8, Signalsmith Stretch) sont téléchargées automatiquement, à des versions épinglées.
+
+## Sécurité
+
+- Aucune connexion internet, aucune télémétrie, aucune collecte de données.
+- Les fichiers ouverts sont vérifiés avant lecture (format, taille ≤ 2 Go, durée ≤ 30 min) et les données sauvegardées dans un projet sont validées au rechargement.
+- Le logiciel autonome n'ouvre pas le micro.
+
+## Licence
+
+Code de Solfa Studio : [GNU AGPL v3](LICENSE). Composants tiers : voir [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

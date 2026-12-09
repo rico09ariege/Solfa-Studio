@@ -1,0 +1,182 @@
+// Solfa Studio — tests automatiques du coeur audio
+// On fabrique une « voix » de synthèse dont on connaît la vérité exacte,
+// puis on vérifie l'analyse et la correction.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "NoteSegmenter.h"
+#include "PitchAnalyzer.h"
+#include "Renderer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace solfa;
+
+static int failures = 0;
+static void check (bool ok, const std::string& what)
+{
+    std::printf ("%s %s\n", ok ? "[OK]  " : "[ECHEC]", what.c_str());
+    if (! ok)
+        ++failures;
+}
+
+struct TrueNote { double start, dur; float midi; };
+
+static std::vector<float> synthVoice (const std::vector<TrueNote>& notes, double sr, double total)
+{
+    std::vector<float> x ((size_t) (total * sr), 0.0f);
+    std::mt19937 rng (42);
+    std::normal_distribution<float> noise (0.0f, 0.002f);
+    const double pi = 3.14159265358979323846;
+    for (const auto& n : notes)
+    {
+        double phase = 0.0;
+        const auto s0 = (size_t) (n.start * sr), len = (size_t) (n.dur * sr);
+        for (size_t i = 0; i < len && s0 + i < x.size(); ++i)
+        {
+            const double t = (double) i / sr;
+            double cents = 0.0;
+            if (t < 0.06) cents -= 40.0 * (1.0 - t / 0.06);             // attaque par en dessous
+            if (t > 0.15) cents += 18.0 * std::sin (2 * pi * 5.5 * t);  // vibrato
+            const double f = midiToHz (n.midi) * std::pow (2.0, cents / 1200.0);
+            phase += 2 * pi * f / sr;
+            double env = std::min ({ 1.0, t / 0.02, (n.dur - t) / 0.03 });
+            double v = 0.0;
+            for (int h = 1; h <= 24; ++h)
+            {
+                const double fh = f * h;
+                if (fh > sr * 0.45) break;
+                // enveloppe spectrale grossière façon voyelle « a » (formants 700 / 1200 Hz)
+                const double g = 1.0 / h * (1.0 + 2.5 * std::exp (-std::pow ((fh - 700) / 250, 2))
+                                                + 1.5 * std::exp (-std::pow ((fh - 1200) / 300, 2)));
+                v += g * std::sin (h * phase);
+            }
+            x[s0 + i] += (float) (0.25 * env * v);
+        }
+    }
+    for (auto& s : x) s += noise (rng);
+    return x;
+}
+
+int main()
+{
+    const double sr = 48000.0;
+    const std::vector<TrueNote> truth = {
+        { 0.10, 0.60, 57.30f },  // La2 + 30 cents
+        { 0.76, 0.50, 60.00f - 0.25f }, // Do3 - 25 cents
+        { 1.32, 0.70, 64.05f },  // Mi3 + 5 cents
+    };
+    auto mono = synthVoice (truth, sr, 2.3);
+
+    // ---- 1. Analyse -----------------------------------------------------
+    AnalyzerSettings as;
+    auto frames = PitchAnalyzer::analyze (mono.data(), (int64_t) mono.size(), sr, as);
+    auto notes = NoteSegmenter::segment (frames, sr, as.hopSamples);
+
+    check (notes.size() == truth.size(), "3 notes détectées (trouvé " + std::to_string (notes.size()) + ")");
+    if (notes.size() != truth.size())
+    {
+        for (auto& n : notes) std::printf ("   note %.3f-%.3f s  midi %.2f\n", n.start / sr, n.end / sr, n.pitchCenter);
+        return 1;
+    }
+    for (size_t i = 0; i < truth.size(); ++i)
+    {
+        const float errC = (notes[i].pitchCenter - truth[i].midi) * 100.0f;
+        check (std::abs (errC) < 6.0f, "note " + std::to_string (i + 1) + " : erreur de hauteur "
+                                          + std::to_string (errC) + " cents (< 6)");
+        const double errT = std::abs (notes[i].start / sr - truth[i].start);
+        check (errT < 0.03, "note " + std::to_string (i + 1) + " : début à " + std::to_string (errT * 1000) + " ms près (< 30)");
+    }
+
+    // ---- 2. Rendu sans modification = signal identique ----------------
+    AudioData src;
+    src.sampleRate = sr;
+    src.channels = { mono, mono };
+    AudioData out;
+    Renderer::renderAll (src, notes, out);
+    bool identical = true;
+    for (size_t i = 0; i < mono.size(); ++i)
+        identical &= out.channels[0][i] == mono[i];
+    check (identical, "aucune modification : sortie identique bit à bit");
+
+    // ---- 3. Correction de la note 2 de +2 demi-tons ----------------------
+    notes[1].shift = 2.0f;
+    Renderer::renderAll (src, notes, out);
+    auto frames2 = PitchAnalyzer::analyze (out.channels[0].data(), out.length(), sr, as);
+    auto notes2 = NoteSegmenter::segment (frames2, sr, as.hopSamples);
+    check (notes2.size() == 3, "après correction : toujours 3 notes (trouvé " + std::to_string (notes2.size()) + ")");
+    if (notes2.size() == 3)
+    {
+        const float e1 = (notes2[0].pitchCenter - truth[0].midi) * 100.0f;
+        const float e2 = (notes2[1].pitchCenter - (truth[1].midi + 2.0f)) * 100.0f;
+        const float e3 = (notes2[2].pitchCenter - truth[2].midi) * 100.0f;
+        check (std::abs (e1) < 6.0f, "note 1 inchangée (" + std::to_string (e1) + " cents)");
+        check (std::abs (e2) < 8.0f, "note 2 montée de 2 demi-tons (" + std::to_string (e2) + " cents d'erreur)");
+        check (std::abs (e3) < 6.0f, "note 3 inchangée (" + std::to_string (e3) + " cents)");
+        const double dt = std::abs ((double) (notes2[1].start - notes[1].start)) / sr * 1000.0;
+        check (dt < 12.0, "note 2 reste à sa place dans le temps (" + std::to_string (dt) + " ms)");
+    }
+
+    // ---- 3b. Alignement temporel : un décalage quasi nul ne doit pas déphaser
+    {
+        auto n2 = notes;
+        for (auto& n : n2) n.shift = 0.0f;
+        n2[2].shift = 0.001f;
+        AudioData o2;
+        Renderer::renderAll (src, n2, o2);
+        const auto a = (size_t) ((truth[2].start + 0.3) * sr);
+        int bestLag = 0; double best = -1e30;
+        for (int lag = -200; lag <= 200; ++lag)
+        {
+            double c = 0;
+            for (size_t i = a; i < a + 4800; ++i) c += (double) mono[i] * o2.channels[0][(size_t) ((long) i + lag)];
+            if (c > best) { best = c; bestLag = lag; }
+        }
+        double num = 0, den = 0;
+        for (size_t i = a; i < a + 4800; ++i) { const double d = o2.channels[0][i] - mono[i]; num += d * d; den += (double) mono[i] * mono[i]; }
+        const double snr = 10.0 * std::log10 (den / std::max (num, 1e-20));
+        check (std::abs (bestLag) <= 1, "alignement du rendu à 1 échantillon près (décalage " + std::to_string (bestLag) + " échantillons)");
+        check (snr > 20.0, "rendu quasi transparent sans changement de hauteur (" + std::to_string (snr) + " dB)");
+    }
+
+    // Les parties loin de la zone modifiée sont intactes
+    const auto regions = Renderer::findRegions (notes, sr, src.length());
+    bool outsideIntact = true;
+    for (int64_t i = 0; i < src.length(); ++i)
+    {
+        bool inside = false;
+        for (auto& r : regions) inside |= (i >= r.start && i < r.end);
+        if (! inside) outsideIntact &= out.channels[1][(size_t) i] == mono[(size_t) i];
+    }
+    check (outsideIntact, "hors de la zone corrigée : audio intact bit à bit");
+
+    // Pas d'explosion de niveau
+    float peakIn = 0, peakOut = 0;
+    for (size_t i = 0; i < mono.size(); ++i) { peakIn = std::max (peakIn, std::abs (mono[i])); peakOut = std::max (peakOut, std::abs (out.channels[0][i])); }
+    check (peakOut < peakIn * 1.6f, "niveau maîtrisé (crête " + std::to_string (peakOut / peakIn) + "x)");
+
+    // ---- 4. Correction fine : ramener la note 1 au tempérament -----------
+    for (auto& n : notes) n.shift = 0.0f;
+    notes[0].shift = (float) notes[0].nearestSemitone() - notes[0].pitchCenter;
+    Renderer::renderAll (src, notes, out);
+    auto notes3 = NoteSegmenter::segment (PitchAnalyzer::analyze (out.channels[0].data(), out.length(), sr, as), sr, as.hopSamples);
+    if (! notes3.empty())
+    {
+        const float dev = notes3[0].deviationCents();
+        check (std::abs (dev) < 6.0f, "note 1 corrigée au tempérament (reste " + std::to_string (dev) + " cents)");
+    }
+
+    // ---- 5. Robustesse : entrées absurdes ---------------------------------
+    check (PitchAnalyzer::analyze (nullptr, 100, sr).empty(), "entrée nulle refusée proprement");
+    check (PitchAnalyzer::analyze (mono.data(), 0, sr).empty(), "entrée vide refusée proprement");
+    check (PitchAnalyzer::analyze (mono.data(), 1000, 1.0e9).empty(), "fréquence d'échantillonnage absurde refusée");
+    std::vector<float> silence (48000, 0.0f);
+    check (NoteSegmenter::segment (PitchAnalyzer::analyze (silence.data(), 48000, sr), sr, 256).empty(), "silence : aucune note");
+
+    std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ECHOUENT", failures, failures > 1 ? "s" : "");
+    return failures == 0 ? 0 : 1;
+}

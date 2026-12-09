@@ -1,0 +1,7 @@
+build*/
+installer/Output/
+pluginval*/
+*.zip
+.DS_Store
+.vscode/
+.idea/
