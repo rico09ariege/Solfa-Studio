@@ -102,6 +102,17 @@ public:
     static juce::File exportsFolder();
     std::atomic<double> hostBpm { 120.0 };
 
+    // ---- Chœur ------------------------------------------------------------
+    enum ChoirBits { choirThirdUp = 1, choirFifthUp = 2, choirThirdDown = 4, choirOctaveUp = 8 };
+    void setChoirMask (int mask);
+    int getChoirMask() const noexcept { return choirMask.load(); }
+    std::atomic<float> choirLevel { 0.7f };
+    std::atomic<bool> choirListen { true };
+    bool isChoirBusy() const noexcept { return choirBusy.load(); }
+    bool exportChoir (const juce::File& dest, juce::String& errorOut, bool selectionOnly = false);
+    /** Demande un nouveau calcul (après un changement de tonalité, par exemple). */
+    void requestRender() { ++notesVersion; renderRequested = true; notify(); }
+
     // ---- Tonalité ---------------------------------------------------------
     std::atomic<int> keyTonic { -1 };       // -1 = chromatique
     std::atomic<bool> keyMinor { false };
@@ -131,7 +142,11 @@ private:
     std::shared_ptr<AudioData> original;   // audio d'origine (fréquence de traitement)
 
     juce::SpinLock playLock;               // protège les deux pointeurs de lecture
-    std::shared_ptr<const AudioData> playOriginal, playEdited;
+    std::shared_ptr<const AudioData> playOriginal, playEdited, playChoir;
+    std::atomic<int> choirMask { 0 };
+    std::atomic<bool> choirBusy { false };
+    bool writeAudio (const AudioData& d, float gain, const juce::File& dest, const juce::String& format,
+                     juce::String& err, bool selectionOnly);
 
     std::atomic<State> state { State::empty };
     std::atomic<float> progress { 0.0f };

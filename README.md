@@ -25,7 +25,8 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - **Zone de travail** : glisser sur la règle du temps pour sélectionner un passage (lecture en boucle dedans), double-clic dessus ou touche Z pour zoomer
 - Lecture en boucle, annuler / rétablir (Ctrl+Z / Ctrl+Y)
 - **Export** WAV 24 bits, AIFF, FLAC ou OGG
-- **Glisser vers le DAW** : deux cartes à attraper à la souris — *Voix corrigée* (audio) et *Notes MIDI*. Lâche-les dans ton DAW : une nouvelle piste est créée. Le fichier démarre au tout début du projet (avec du silence avant la zone choisie) : dépose-le au début de la timeline, il tombe pile en face de l'original. Les fichiers sont rangés dans `Documents/Solfa Studio/Exports`
+- **Générateur de chœurs** (onglet *Chœur*) : tierce ↑, quinte ↑, tierce ↓, octave ↑, empilables pour un accord complet. Les voix suivent la gamme, ont chacune un timbre, un petit retard et une place stéréo différents (comme de vrais choristes), et n'apparaissent que pendant les notes (pas de respirations doublées). Elles s'affichent en violet dans le piano-roll
+- **Glisser vers le DAW** : trois cartes — *Voix corrigée*, *Notes MIDI* et *Chœur*, à attraper à la souris. Lâche-les dans ton DAW : une nouvelle piste est créée. Le fichier démarre au tout début du projet (avec du silence avant la zone choisie) : dépose-le au début de la timeline, il tombe pile en face de l'original. Les fichiers sont rangés dans `Documents/Solfa Studio/Exports`
 - Dans un DAW : **capture de la piste** — insère Solfa en premier effet de ta piste, lance la lecture du passage, arrête : Solfa analyse aussitôt. Ensuite, la version corrigée est jouée à sa place sur la timeline, et les corrections sont **sauvegardées avec le projet** (l'audio capturé est rangé dans `Documents/Solfa Studio/Captures`)
 - Interface animée en douceur : zoom, défilement, déplacement des notes, sélection, tête de lecture fluide
 

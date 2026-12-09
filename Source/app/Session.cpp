@@ -4,6 +4,7 @@
 #include "NoteSegmenter.h"
 #include "PitchAnalyzer.h"
 #include "Scale.h"
+#include "Choir.h"
 
 #include <signalsmith-stretch/signalsmith-stretch.h>
 
@@ -389,7 +390,38 @@ void Session::doRender()
         old = std::move (playEdited);
         playEdited = std::move (out);
     }
-    // `old` est libéré ici, hors du verrou et hors du thread audio
+    old.reset(); // libéré ici, hors du verrou et hors du thread audio
+
+    // ---- Chœur ----------------------------------------------------------------
+    const int mask = choirMask.load();
+    std::shared_ptr<AudioData> choir;
+    if (mask != 0 && ! snapshot.empty())
+    {
+        choirBusy = true;
+        std::vector<ChoirVoice> voices;
+        auto add = [&] (int deg, float pan, float formant, float delay) { ChoirVoice v; v.degrees = deg; v.pan = pan; v.formantSemis = formant; v.delayMs = delay; voices.push_back (v); };
+        if (mask & choirThirdUp)   add ( 2, -0.35f,  0.8f, 16.0f);
+        if (mask & choirFifthUp)   add ( 4,  0.35f, -0.6f, 24.0f);
+        if (mask & choirThirdDown) add (-2,  0.20f, -1.0f, 20.0f);
+        if (mask & choirOctaveUp)  add ( 7, -0.20f,  1.5f, 12.0f);
+        Key key; key.tonic = keyTonic.load(); key.minor = keyMinor.load();
+        choir = std::make_shared<AudioData>();
+        renderChoir (*src, snapshot, frameSnap, key, voices, *choir,
+                     [this] { return renderRequested.load() || threadShouldExit(); });
+        choirBusy = false;
+        if (renderRequested.load()) return; // une nouvelle retouche arrive : on recommencera
+    }
+    {
+        const juce::SpinLock::ScopedLockType sl (playLock);
+        old = std::move (playChoir);
+        playChoir = std::move (choir);
+    }
+}
+
+void Session::setChoirMask (int mask)
+{
+    choirMask = juce::jlimit (0, 15, mask);
+    requestRender();
 }
 
 //==============================================================================
@@ -543,6 +575,9 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
     const int64_t loopEnd = ranged ? std::min (len, rangeEnd.load()) : len;
     if (ranged && (pos < loopStart || pos >= loopEnd))
         pos = loopStart; // la lecture reste dans la zone sélectionnée
+    const AudioData* choir = playChoir.get();
+    const bool choirOn = choir != nullptr && choirListen.load() && listenEdited.load();
+    const float cg = choirLevel.load();
     const int outCh = buffer.getNumChannels();
     for (int i = 0; i < numSamples; ++i)
     {
@@ -554,7 +589,9 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
         for (int c = 0; c < outCh; ++c)
         {
             const auto& ch = d->channels[(size_t) std::min (c, d->numChannels() - 1)];
-            buffer.setSample (c, i, ch[(size_t) pos]);
+            float v = ch[(size_t) pos];
+            if (choirOn && pos < choir->length()) v += choir->channels[(size_t) std::min (c, 1)][(size_t) pos] * cg;
+            buffer.setSample (c, i, v);
         }
         ++pos;
     }
@@ -727,12 +764,19 @@ void Session::renderHostPlayback (juce::AudioBuffer<float>& buffer, int numSampl
     if (d == nullptr) return;
     const int64_t len = d->length(), start = contentStart.load();
     const int outCh = buffer.getNumChannels();
+    const AudioData* choir = playChoir.get();
+    const bool choirOn = choir != nullptr && choirListen.load() && listenEdited.load();
+    const float cg = choirLevel.load();
     for (int i = 0; i < numSamples; ++i)
     {
         const int64_t p = hostPos + i;
         if (p < start || p >= len) continue; // hors du passage capturé : la piste passe telle quelle
         for (int c = 0; c < outCh; ++c)
-            buffer.setSample (c, i, d->channels[(size_t) std::min (c, d->numChannels() - 1)][(size_t) p]);
+        {
+            float v = d->channels[(size_t) std::min (c, d->numChannels() - 1)][(size_t) p];
+            if (choirOn && p < choir->length()) v += choir->channels[(size_t) std::min (c, 1)][(size_t) p] * cg;
+            buffer.setSample (c, i, v);
+        }
     }
 }
 
@@ -745,7 +789,24 @@ bool Session::exportTo (const juce::File& dest, const juce::String& format, juce
         d = playEdited;
     }
     if (d == nullptr) { err = juce::String::fromUTF8 ("Rien à exporter : charge d'abord un fichier."); return false; }
+    return writeAudio (*d, 1.0f, dest, format, err, selectionOnly);
+}
 
+bool Session::exportChoir (const juce::File& dest, juce::String& err, bool selectionOnly)
+{
+    std::shared_ptr<const AudioData> d;
+    {
+        const juce::SpinLock::ScopedLockType sl (playLock);
+        d = playChoir;
+    }
+    if (d == nullptr) { err = juce::String::fromUTF8 ("Choisis d'abord au moins une voix de chœur."); return false; }
+    return writeAudio (*d, choirLevel.load(), dest, "flac", err, selectionOnly);
+}
+
+bool Session::writeAudio (const AudioData& src, float gain, const juce::File& dest, const juce::String& format,
+                          juce::String& err, bool selectionOnly)
+{
+    const AudioData* d = &src;
     std::unique_ptr<juce::AudioFormat> fmt;
     int bits = 24;
     int quality = 0;
@@ -780,7 +841,7 @@ bool Session::exportTo (const juce::File& dest, const juce::String& format, juce
             for (int i = 0; i < n; ++i)
             {
                 const int64_t p = pos + i;
-                tmp[(size_t) c][(size_t) i] = (p >= a && p < b) ? d->channels[(size_t) c][(size_t) p] : 0.0f;
+                tmp[(size_t) c][(size_t) i] = (p >= a && p < b) ? d->channels[(size_t) c][(size_t) p] * gain : 0.0f;
             }
             ptrs[(size_t) c] = tmp[(size_t) c].data();
         }
@@ -843,6 +904,8 @@ juce::ValueTree Session::toState() const
     t.setProperty ("keyTonic", keyTonic.load(), nullptr);
     t.setProperty ("keyMinor", keyMinor.load(), nullptr);
     t.setProperty ("keyAuto", keyAuto.load(), nullptr);
+    t.setProperty ("choirMask", choirMask.load(), nullptr);
+    t.setProperty ("choirLevel", choirLevel.load(), nullptr);
     const double sr = sampleRate.load();
     for (auto& n : notes)
     {
@@ -877,6 +940,9 @@ void Session::restoreState (const juce::ValueTree& t)
     keyAuto = (bool) t.getProperty ("keyAuto", true);
     keyTonic = juce::jlimit (-1, 11, (int) t.getProperty ("keyTonic", -1));
     keyMinor = (bool) t.getProperty ("keyMinor", false);
+    choirMask = juce::jlimit (0, 15, (int) t.getProperty ("choirMask", 0));
+    const float cl = (float) (double) t.getProperty ("choirLevel", 0.7);
+    choirLevel = std::isfinite (cl) ? juce::jlimit (0.0f, 1.5f, cl) : 0.7f;
     const double cs = (double) t.getProperty ("contentStart", 0.0);
     contentStart = (std::isfinite (cs) && cs >= 0.0 && cs < kMaxSeconds) ? (int64_t) (cs * sampleRate.load()) : 0;
     fromCapture = (bool) t.getProperty ("fromCapture", false);

@@ -27,7 +27,8 @@ add_library(solfa_core STATIC
     Source/core/PitchAnalyzer.cpp
     Source/core/NoteSegmenter.cpp
     Source/core/Renderer.cpp
-    Source/core/Scale.cpp)
+    Source/core/Scale.cpp
+    Source/core/Choir.cpp)
 target_include_directories(solfa_core PUBLIC Source/core)
 target_link_libraries(solfa_core PUBLIC signalsmith-stretch)
 set_target_properties(solfa_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

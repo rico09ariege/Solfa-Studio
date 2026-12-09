@@ -6,6 +6,7 @@
 #include "PitchAnalyzer.h"
 #include "Renderer.h"
 #include "Scale.h"
+#include "Choir.h"
 
 #include <algorithm>
 #include <cmath>
@@ -224,6 +225,37 @@ int main()
             check (after < before * 0.4f, "dérive lissée : écart " + std::to_string (before) + " → " + std::to_string (after) + " cents");
         }
         else check (false, "dérive : 1 note attendue");
+    }
+
+    // ---- 8. Chœurs --------------------------------------------------------
+    {
+        const Key solMaj { 7, false }, laMin { 9, true };
+        check (transposeInScale (55, solMaj, 2) == 59, "Sol majeur : Sol + tierce = Si");
+        check (transposeInScale (59, solMaj, 2) == 62, "Sol majeur : Si + tierce = Ré");
+        check (transposeInScale (60, solMaj, 4) == 67, "Sol majeur : Do + quinte = Sol");
+        check (transposeInScale (62, solMaj, -2) == 59, "Sol majeur : Ré - tierce = Si");
+        check (transposeInScale (57, laMin, 2) == 60, "La mineur : La + tierce = Do");
+        check (transposeInScale (68, laMin, 2) == 71, "La mineur : Sol# (sensible) + tierce = Si");
+        check (transposeInScale (60, Key{}, 2) == 64 && transposeInScale (60, Key{}, 4) == 67, "chromatique : tierce majeure, quinte juste");
+
+        const float mel[] = { 55, 57, 59, 60, 62 };
+        std::vector<TrueNote> tn;
+        double t = 0.1;
+        for (float m : mel) { tn.push_back ({ t, 0.4, m }); t += 0.5; }
+        auto v = synthVoice (tn, sr, t + 0.3);
+        auto fr = PitchAnalyzer::analyze (v.data(), (int64_t) v.size(), sr, as);
+        auto nn = NoteSegmenter::segment (fr, sr, as.hopSamples);
+        AudioData s1; s1.sampleRate = sr; s1.channels = { v };
+        AudioData choir;
+        ChoirVoice third; third.degrees = 2; third.detuneCents = 0.0f; third.delayMs = 0.0f;
+        renderChoir (s1, nn, fr, solMaj, { third }, choir);
+        std::vector<float> mono (choir.channels[0].size());
+        for (size_t i = 0; i < mono.size(); ++i) mono[i] = choir.channels[0][i] + choir.channels[1][i];
+        auto cn = NoteSegmenter::segment (PitchAnalyzer::analyze (mono.data(), (int64_t) mono.size(), sr, as), sr, as.hopSamples);
+        const float expect[] = { 59, 60, 62, 64, 66 }; // Si Do Ré Mi Fa#
+        bool good = cn.size() == 5;
+        for (size_t i = 0; good && i < 5; ++i) good = std::abs (cn[i].pitchCenter - expect[i]) < 0.1f;
+        check (good, "chœur à la tierce : Si Do Ré Mi Fa# (" + std::to_string (cn.size()) + " notes)");
     }
 
     std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ECHOUENT", failures, failures > 1 ? "s" : "");

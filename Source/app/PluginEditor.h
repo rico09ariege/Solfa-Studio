@@ -44,7 +44,7 @@ private:
 class DragCard : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    enum class Kind { audio, midi };
+    enum class Kind { audio, midi, choir };
     DragCard (solfa::Session& s, Kind k);
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { hovered = true; }
@@ -115,12 +115,22 @@ private:
     void refreshKeyBox();
     void showHelp();
     solfa::Key currentKey() const;
-    juce::TextButton correctSelBtn { juce::String::fromUTF8 ("Corriger la sélection") };
+    juce::TextButton correctSelBtn { juce::String::fromUTF8 ("Corriger") };
     juce::TextButton correctAllBtn { "Corriger toute la piste" };
-    juce::TextButton resetBtn { juce::String::fromUTF8 ("Remettre la sélection d'origine") };
+    juce::TextButton resetBtn { juce::String::fromUTF8 ("Remettre d'origine") };
 
     DragCard audioCard { session, DragCard::Kind::audio };
     DragCard midiCard { session, DragCard::Kind::midi };
+    DragCard choirCard { session, DragCard::Kind::choir };
+
+    // Onglets de l'inspecteur
+    juce::TextButton tabTune { "Justesse" }, tabChoir { juce::String::fromUTF8 ("Chœur") };
+    bool choirTab = false, lastChoirBusy = false;
+    void showTab (bool choir);
+    juce::TextButton choirChip[4] { juce::TextButton (juce::String::fromUTF8 ("Tierce ↑")), juce::TextButton (juce::String::fromUTF8 ("Quinte ↑")),
+                                    juce::TextButton (juce::String::fromUTF8 ("Tierce ↓")), juce::TextButton (juce::String::fromUTF8 ("Octave ↑")) };
+    juce::Slider choirLevel;
+    juce::TextButton choirListenBtn { juce::String::fromUTF8 ("Entendre le chœur avec la voix") };
     juce::String toast;
     float toastTime = 0.0f;
 

@@ -6,6 +6,7 @@
 
 #include "NoteModel.h"
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace solfa
@@ -46,11 +47,13 @@ public:
     /** Recalcule une zone : lit dans `source`, écrit dans `dest` (même taille). */
     static void renderRegion (const AudioData& source, const std::vector<Note>& notes,
                               const RenderRegion& region, AudioData& dest,
-                              const std::vector<PitchFrame>* frames = nullptr);
+                              const std::vector<PitchFrame>* frames = nullptr,
+                              float formantSemitones = 0.0f);
 
     /** Rendu complet : dest = source + toutes les corrections. */
     static void renderAll (const AudioData& source, const std::vector<Note>& notes, AudioData& dest,
-                           const std::vector<PitchFrame>* frames = nullptr);
+                           const std::vector<PitchFrame>* frames = nullptr,
+                           float formantSemitones = 0.0f);
 };
 
 } // namespace solfa

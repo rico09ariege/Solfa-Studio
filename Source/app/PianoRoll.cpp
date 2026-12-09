@@ -2,6 +2,7 @@
 #include "PianoRoll.h"
 #include "Theme.h"
 #include "Scale.h"
+#include "Choir.h"
 
 #include <cmath>
 
@@ -377,6 +378,31 @@ void PianoRoll::paint (juce::Graphics& g)
     // Passage capturé dans le DAW : légère bande d'indication
     g.saveState();
     g.reduceClipRegion (area.toNearestInt());
+
+    // ---- Voix du chœur : fantômes violets aux hauteurs d'harmonie ---------
+    if (const int mask = session.getChoirMask(); mask != 0 && session.listenEdited.load())
+    {
+        static const int degs[4] = { 2, 4, -2, 7 };
+        const juce::Colour violet (0xffc4a1ff);
+        for (int v = 0; v < 4; ++v)
+        {
+            if (! (mask & (1 << v))) continue;
+            for (int i = 0; i < (int) notes.size(); ++i)
+            {
+                const auto& n = notes[(size_t) i];
+                const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
+                const float lead = (size_t) i < animPitch.size() ? animPitch[(size_t) i] : n.editedPitch();
+                const int target = transposeInScale ((int) std::lround (lead), key, degs[v]);
+                auto b = blobBounds (i);
+                b = b.withSizeKeepingCentre (b.getWidth(), b.getHeight() * 0.62f).withY (pitchToY ((float) target) - b.getHeight() * 0.31f);
+                if (b.getRight() < area.getX() || b.getX() > area.getRight()) continue;
+                g.setColour (violet.withAlpha (0.26f * ap));
+                g.fillRoundedRectangle (b, b.getHeight() * 0.5f);
+                g.setColour (violet.withAlpha (0.85f * ap));
+                g.drawRoundedRectangle (b, b.getHeight() * 0.5f, 1.0f);
+            }
+        }
+    }
 
     // ---- Notes ------------------------------------------------------------
     for (int i = 0; i < (int) notes.size(); ++i)

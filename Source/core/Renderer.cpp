@@ -107,7 +107,8 @@ float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
 }
 
 void Renderer::renderRegion (const AudioData& src, const std::vector<Note>& notes,
-                             const RenderRegion& r, AudioData& dst, const std::vector<PitchFrame>* frames)
+                             const RenderRegion& r, AudioData& dst, const std::vector<PitchFrame>* frames,
+                             float formantSemitones)
 {
     const int C = src.numChannels();
     const int64_t total = src.length();
@@ -126,7 +127,7 @@ void Renderer::renderRegion (const AudioData& src, const std::vector<Note>& note
 
     signalsmith::stretch::SignalsmithStretch<float> st;
     st.presetDefault (C, (float) sr);
-    st.setFormantFactor (1.0f, true);
+    st.setFormantSemitones (formantSemitones, true);
     st.setFormantBase (baseHz / (float) sr);
 
     const int Lin = st.inputLatency();
@@ -208,11 +209,11 @@ void Renderer::renderRegion (const AudioData& src, const std::vector<Note>& note
 }
 
 void Renderer::renderAll (const AudioData& src, const std::vector<Note>& notes, AudioData& dst,
-                          const std::vector<PitchFrame>* frames)
+                          const std::vector<PitchFrame>* frames, float formantSemitones)
 {
     dst = src;
     for (const auto& r : findRegions (notes, src.sampleRate, src.length()))
-        renderRegion (src, notes, r, dst, frames);
+        renderRegion (src, notes, r, dst, frames, formantSemitones);
 }
 
 } // namespace solfa
