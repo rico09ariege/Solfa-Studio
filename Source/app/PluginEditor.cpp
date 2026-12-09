@@ -15,10 +15,11 @@ IconButton::IconButton (const juce::String& name, Icon i, bool p) : juce::Button
 
 void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    juce::ignoreUnused (over, down);
+    auto r = getLocalBounds().toFloat().reduced (0.5f + 0.8f * downAmt);
     const bool on = getToggleState();
     juce::Colour fill = primary ? accent : (on ? panel2.brighter (0.15f) : panel2);
-    if (down) fill = fill.brighter (0.12f); else if (over) fill = fill.brighter (0.07f);
+    fill = fill.brighter (0.09f * hoverAmt + 0.06f * downAmt);
     if (! isEnabled()) fill = fill.withMultipliedAlpha (0.5f);
     g.setColour (fill);
     g.fillRoundedRectangle (r, 10.0f);
@@ -38,6 +39,13 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
 
     switch (icon)
     {
+        case Icon::record:
+        {
+            const float rr = s * (on ? 0.95f + 0.12f * std::sin (pulse * 6.0f) : 0.9f);
+            g.setColour (on ? juce::Colour (0xffff4d4d) : ink);
+            g.fillEllipse (c.x - rr, c.y - rr, rr * 2.0f, rr * 2.0f);
+            break;
+        }
         case Icon::play:  p.addTriangle (c.x - s * 0.8f, c.y - s, c.x - s * 0.8f, c.y + s, c.x + s * 1.1f, c.y); g.fillPath (p); break;
         case Icon::pause: g.fillRoundedRectangle (c.x - s * 0.9f, c.y - s, s * 0.6f, s * 2.0f, 1.5f);
                           g.fillRoundedRectangle (c.x + s * 0.3f, c.y - s, s * 0.6f, s * 2.0f, 1.5f); break;
@@ -87,6 +95,17 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
     }
 }
 
+void IconButton::tick (float dt)
+{
+    const float k = 1.0f - std::exp (-dt / 0.08f);
+    const float th = isOver() && isEnabled() ? 1.0f : 0.0f, td = isDown() ? 1.0f : 0.0f;
+    const float oh = hoverAmt, od = downAmt;
+    hoverAmt += (th - hoverAmt) * k;
+    downAmt += (td - downAmt) * (1.0f - std::exp (-dt / 0.04f));
+    if (getToggleState() && icon == Icon::record) { pulse += dt; repaint(); }
+    else if (std::abs (oh - hoverAmt) > 0.002f || std::abs (od - downAmt) > 0.002f) repaint();
+}
+
 //==============================================================================
 EmptyState::EmptyState (Session& s) : session (s)
 {
@@ -103,7 +122,7 @@ void EmptyState::resized()
 
 void EmptyState::paint (juce::Graphics& g)
 {
-    g.fillAll (bg.withAlpha (0.92f));
+    g.fillAll (bg.withAlpha (0.94f));
     auto r = getLocalBounds().toFloat().reduced (40.0f);
     juce::Path zone;
     zone.addRoundedRectangle (r, 18.0f);
@@ -116,8 +135,30 @@ void EmptyState::paint (juce::Graphics& g)
     const auto st = session.getState();
     const bool busy = st == Session::State::loading || st == Session::State::analysing;
     openButton.setVisible (! busy);
-
     auto c = r.getCentre();
+
+    if (! busy && pluginMode && session.isCaptureArmed())
+    {
+        const bool rec = session.isCapturing();
+        const float pr = 9.0f + (rec ? 2.0f * std::sin (time * 6.0f) : 0.0f);
+        g.setColour (juce::Colour (0xffff4d4d).withAlpha (rec ? 0.25f : 0.12f));
+        g.fillEllipse (c.x - pr * 2.2f, c.y - 118.0f - pr * 1.2f, pr * 4.4f, pr * 4.4f);
+        g.setColour (juce::Colour (0xffff4d4d).withAlpha (rec ? 1.0f : 0.6f));
+        g.fillEllipse (c.x - pr, c.y - 118.0f + pr * 0.0f, pr * 2.0f, pr * 2.0f);
+
+        g.setColour (text);
+        g.setFont (sans (28.0f, true));
+        const auto title = rec ? juce::String::fromUTF8 ("Capture en cours… ") + juce::String (session.getCapturedSeconds(), 1) + " s"
+                               : juce::String::fromUTF8 ("Lance la lecture dans ton DAW");
+        g.drawText (title, juce::Rectangle<float> (r.getX(), c.y - 72.0f, r.getWidth(), 36.0f), juce::Justification::centred);
+        g.setColour (muted);
+        g.setFont (sans (15.0f));
+        g.drawText (rec ? juce::String::fromUTF8 ("Arrête la lecture quand le passage est fini : Solfa analyse aussitôt les notes.")
+                        : juce::String::fromUTF8 ("Solfa écoute la piste et capture le passage joué. Ou ouvre un fichier :"),
+                    juce::Rectangle<float> (r.getX(), c.y - 30.0f, r.getWidth(), 24.0f), juce::Justification::centred);
+        return;
+    }
+
     g.setColour (text);
     g.setFont (sans (28.0f, true));
     g.drawText (busy ? juce::String (juce::CharPointer_UTF8 ("Analyse de ta prise…")) : juce::String (juce::CharPointer_UTF8 ("Glisse un fichier audio ici")),
@@ -187,13 +228,24 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     exportBtn.setTooltip (juce::String::fromUTF8 ("Enregistrer la version corrigée (WAV, AIFF, FLAC, OGG)"));
     exportBtn.onClick = [this] { chooseExport(); };
 
+    empty.pluginMode = ! processor.isStandalone();
     if (! processor.isStandalone())
     {
-        addAndMakeVisible (followBtn);
-        followBtn.setClickingTogglesState (true);
-        followBtn.setToggleState (processor.followHost.load(), juce::dontSendNotification);
-        followBtn.setTooltip (juce::CharPointer_UTF8 ("La lecture suit le curseur de ton projet (le fichier est calé au début du projet)"));
-        followBtn.onClick = [this] { processor.followHost = followBtn.getToggleState(); };
+        addAndMakeVisible (captureBtn);
+        captureBtn.setWantsKeyboardFocus (false);
+        captureBtn.onClick = [this]
+        {
+            const bool arm = ! session.isCaptureArmed();
+            if (arm && session.getState() == Session::State::ready)
+            {
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Nouvelle capture",
+                    juce::String::fromUTF8 ("Remplacer l'analyse actuelle par une nouvelle capture de la piste ?\nTes corrections actuelles seront perdues."),
+                    "Capturer", "Annuler", nullptr,
+                    juce::ModalCallbackFunction::create ([this] (int r) { if (r == 1) { roll.clearSelection(); session.armCapture (true); } }));
+                return;
+            }
+            session.armCapture (arm);
+        };
     }
 
     amount.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -218,7 +270,7 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     setResizeLimits (980, 600, 4000, 2400);
     setSize (1280, 760);
     updateInspector();
-    startTimerHz (30);
+    startTimerHz (60);
 
    #if SOLFA_DEV_HOOKS // uniquement pour les captures d'écran automatiques (désactivé par défaut)
     if (auto path = juce::SystemStats::getEnvironmentVariable ("SOLFA_DEV_OPEN", {}); path.isNotEmpty())
@@ -255,7 +307,7 @@ void SolfaEditor::resized()
 
     exportBtn.setBounds (h.removeFromRight (112));
     h.removeFromRight (12);
-    if (followBtn.isVisible()) { followBtn.setBounds (h.removeFromRight (130)); h.removeFromRight (12); }
+    if (captureBtn.isVisible()) { captureBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (12); }
     fitBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
     redoBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
     undoBtn.setBounds (h.removeFromRight (40));
@@ -311,7 +363,7 @@ void SolfaEditor::paint (juce::Graphics& g)
     if (f.existsAsFile())
     {
         const int secs = (int) ((double) session.getLength() / sr);
-        chipText = f.getFileName() + juce::String (juce::CharPointer_UTF8 (" · ")) + juce::String (secs / 60) + ":" + juce::String (secs % 60).paddedLeft ('0', 2);
+ chipText = (session.isFromCapture() ? juce::String::fromUTF8 ("Piste capturée") : f.getFileName()) + juce::String (juce::CharPointer_UTF8 (" · ")) + juce::String (secs / 60) + ":" + juce::String (secs % 60).paddedLeft ('0', 2);
     }
     g.setColour (f.existsAsFile() ? text : muted);
     g.setFont (mono (12.0f));
@@ -385,18 +437,31 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.setFont (sans (12.5f));
     g.drawText (status, ft, juce::Justification::centredLeft);
     g.setFont (mono (11.0f));
-    g.drawText (processor.isStandalone() ? "AUTONOME" : "PLUGIN", ft, juce::Justification::centredRight);
+    g.drawText (processor.isStandalone() ? "AUTONOME" : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN")),
+                ft, juce::Justification::centredRight);
 }
 
 //==============================================================================
 void SolfaEditor::timerCallback()
 {
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const float dt = lastTick > 0.0 ? (float) (now - lastTick) : 1.0f / 60.0f;
+    lastTick = now;
+
     const auto st = session.getState();
-    const bool ready = st == Session::State::ready;
+    const bool capturing = session.isCaptureArmed();
+    const bool ready = st == Session::State::ready && ! capturing;
     empty.setVisible (! ready);
-    if (! ready) empty.repaint();
+    if (! ready) { empty.time += dt; empty.repaint(); }
+
+    for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn })
+        b->tick (dt);
+    captureBtn.setToggleState (capturing, juce::dontSendNotification);
 
     roll.refresh();
+    roll.tick (dt);
+    const auto status = session.getStatusText();
+    if (status != lastStatus) { lastStatus = status; repaint (footerArea); repaint (headerArea); }
     if (session.getNotesVersion() != lastVersion)
     {
         lastVersion = session.getNotesVersion();
@@ -411,8 +476,6 @@ void SolfaEditor::timerCallback()
     for (auto* b : { (juce::Component*) &playBtn, (juce::Component*) &stopBtn, (juce::Component*) &exportBtn,
                      (juce::Component*) &correctAllBtn, (juce::Component*) &fitBtn })
         b->setEnabled (ready);
-    if (session.playing.load() || ready)
-        roll.repaint();
 
    #if SOLFA_DEV_HOOKS
     static bool done = false;

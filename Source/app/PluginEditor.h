@@ -12,13 +12,16 @@
 class IconButton : public juce::Button
 {
 public:
-    enum class Icon { play, pause, stop, loop, undo, redo, open, fit };
+    enum class Icon { play, pause, stop, loop, undo, redo, open, fit, record };
     IconButton (const juce::String& name, Icon i, bool primary = false);
-    void setIcon (Icon i) { icon = i; repaint(); }
+    void setIcon (Icon i) { if (icon != i) { icon = i; repaint(); } }
     void paintButton (juce::Graphics&, bool over, bool down) override;
+    void tick (float dt);
+    float pulse = 0.0f; // animation (enregistrement)
 private:
     Icon icon;
     bool primary;
+    float hoverAmt = 0.0f, downAmt = 0.0f;
 };
 
 /** Écran d'accueil : zone de dépôt et progression de l'analyse. */
@@ -30,6 +33,8 @@ public:
     void resized() override;
     juce::TextButton openButton { "Ouvrir un fichier audio" };
     bool dragHover = false;
+    bool pluginMode = false;
+    float time = 0.0f, fade = 0.0f;
 private:
     solfa::Session& session;
 };
@@ -79,7 +84,7 @@ private:
     IconButton fitBtn  { "Tout afficher (F)", IconButton::Icon::fit };
     juce::TextButton beforeBtn { "Avant" }, afterBtn { juce::String::fromUTF8 ("Après") };
     juce::TextButton exportBtn { "Exporter" };
-    juce::TextButton followBtn { "Suivre le DAW" };
+    IconButton captureBtn { juce::String::fromUTF8 ("Capturer la piste du DAW (puis lance la lecture)"), IconButton::Icon::record };
 
     juce::Slider amount;
     juce::TextButton correctSelBtn { juce::String::fromUTF8 ("Corriger la sélection") };
@@ -92,6 +97,8 @@ private:
     juce::Rectangle<int> headerArea, inspectorArea, footerArea;
     juce::String selTitle, selCents, selInfo;
     uint32_t lastVersion = 0;
+    double lastTick = 0.0;
+    juce::String lastStatus;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SolfaEditor)
 };

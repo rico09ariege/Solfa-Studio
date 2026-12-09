@@ -39,6 +39,7 @@ Session::Session() : juce::Thread ("Solfa worker")
 
 Session::~Session()
 {
+    captureArmed = false;
     signalThreadShouldExit();
     notify();
     stopThread (4000);
@@ -63,11 +64,11 @@ void Session::setProcessingSampleRate (double sr)
                     pendingEdits.push_back ({ (double) n.start / oldSr, n.shift });
         }
         juce::String err;
-        loadFile (f, err);
+        loadFile (f, err, true);
     }
 }
 
-bool Session::loadFile (const juce::File& file, juce::String& err)
+bool Session::loadFile (const juce::File& file, juce::String& err, bool keepContentInfo)
 {
     if (! file.existsAsFile())                                  { err = "Fichier introuvable."; return false; }
     if (file.getSize() <= 0 || file.getSize() > kMaxFileBytes)  { err = "Fichier vide ou trop gros (2 Go maximum)."; return false; }
@@ -76,6 +77,12 @@ bool Session::loadFile (const juce::File& file, juce::String& err)
     {
         std::lock_guard<std::mutex> l (dataMutex);
         pendingFile = file;
+    }
+    armCapture (false);
+    if (! keepContentInfo)
+    {
+        contentStart = 0;
+        fromCapture = false;
     }
     state = State::loading;
     progress = 0.0f;
@@ -168,6 +175,12 @@ void Session::run()
             }
             doLoad (f);
         }
+
+        if (captureArmed.load())
+            ensureCaptureBlocks();
+
+        if (captureFinishRequested.exchange (false))
+            finishCapture();
 
         if (renderRequested.exchange (false))
         {
@@ -333,6 +346,180 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
 }
 
 //==============================================================================
+// Capture depuis le DAW
+//==============================================================================
+void Session::armCapture (bool shouldArm)
+{
+    if (shouldArm == captureArmed.load())
+        return;
+    if (shouldArm)
+    {
+        capBlockLen = juce::roundToInt (sampleRate.load() * 5.0);
+        capMin = -1;
+        capMax = -1;
+        captureActive = false;
+        captureArmed = true;
+    }
+    else
+    {
+        captureArmed = false;
+        captureActive = false;
+    }
+    notify();
+}
+
+double Session::getCapturedSeconds() const noexcept
+{
+    const auto a = capMin.load(), b = capMax.load();
+    return (a < 0 || b <= a) ? 0.0 : (double) (b - a) / sampleRate.load();
+}
+
+void Session::ensureCaptureBlocks()
+{
+    // Prépare la mémoire autour du curseur du DAW et de la fin de la capture (≈ 35 s d'avance)
+    auto prepare = [this] (int64_t pos)
+    {
+        const int b0 = (int) juce::jlimit<int64_t> (0, kMaxCaptureBlocks - 1, pos / capBlockLen);
+        for (int b = std::max (0, b0 - 1); b <= std::min (kMaxCaptureBlocks - 1, b0 + 7); ++b)
+        {
+            if (capBlocks[(size_t) b].load (std::memory_order_acquire) != nullptr)
+                continue;
+            if ((int) capStorage.size() < kMaxCaptureBlocks)
+                capStorage.resize ((size_t) kMaxCaptureBlocks);
+            capStorage[(size_t) b].reset (new float[(size_t) capBlockLen * 2]());
+            capBlocks[(size_t) b].store (capStorage[(size_t) b].get(), std::memory_order_release);
+        }
+    };
+    prepare (std::max<int64_t> (0, hostPosHint.load()));
+    if (capMax.load() >= 0)
+        prepare (capMax.load());
+}
+
+void Session::captureInput (const juce::AudioBuffer<float>& in, int numSamples, int64_t hostPos) noexcept
+{
+    if (! captureArmed.load() || hostPos < 0 || numSamples <= 0 || in.getNumChannels() == 0)
+        return;
+    ++audioInCapture;
+    captureActive = true;
+    const int len = capBlockLen;
+    const int chans = in.getNumChannels();
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const int64_t idx = hostPos + i;
+        const auto b = idx / len;
+        if (b >= kMaxCaptureBlocks) break;
+        float* block = capBlocks[(size_t) b].load (std::memory_order_acquire);
+        if (block == nullptr) continue; // mémoire pas encore prête : échantillon perdu (rare)
+        const auto off = (size_t) (idx - b * len);
+        block[off] = in.getSample (0, i);
+        block[(size_t) len + off] = in.getSample (std::min (1, chans - 1), i);
+    }
+    const int64_t end = hostPos + numSamples;
+    if (capMin.load() < 0 || hostPos < capMin.load()) capMin = hostPos;
+    if (end > capMax.load()) capMax = end;
+    --audioInCapture;
+}
+
+void Session::freeCaptureBlocks()
+{
+    for (auto& b : capBlocks)
+        b.store (nullptr, std::memory_order_release);
+    while (audioInCapture.load() > 0)
+        juce::Thread::sleep (1);
+    capStorage.clear();
+}
+
+void Session::finishCapture()
+{
+    const int64_t a = capMin.load(), b = capMax.load();
+    captureArmed = false;
+    captureActive = false;
+    juce::Thread::sleep (20); // laisse le bloc audio en cours se terminer
+
+    const double sr = sampleRate.load();
+    if (a < 0 || b - a < (int64_t) (0.3 * sr))
+    {
+        freeCaptureBlocks();
+        captureArmed = true; // trop court : on reste prêt à capturer
+        capMin = -1; capMax = -1;
+        return;
+    }
+    if ((double) b / sr > kMaxSeconds)
+    {
+        freeCaptureBlocks();
+        std::lock_guard<std::mutex> l (dataMutex);
+        lastError = juce::String::fromUTF8 ("capture trop longue (30 minutes maximum depuis le début du projet).");
+        state = State::error;
+        return;
+    }
+
+    state = State::loading;
+    progress = 0.0f;
+
+    // Assemble l'audio capturé (silence avant le début de la capture)
+    juce::AudioBuffer<float> buf (2, (int) b);
+    buf.clear();
+    const int len = capBlockLen;
+    for (int64_t blk = a / len; blk <= (b - 1) / len && blk < kMaxCaptureBlocks; ++blk)
+    {
+        const float* block = capBlocks[(size_t) blk].load (std::memory_order_acquire);
+        if (block == nullptr) continue;
+        const int64_t s0 = std::max (a, blk * len), s1 = std::min (b, (blk + 1) * len);
+        for (int c = 0; c < 2; ++c)
+            buf.copyFrom (c, (int) s0, block + (size_t) c * (size_t) len + (size_t) (s0 - blk * len), (int) (s1 - s0));
+    }
+    freeCaptureBlocks();
+
+    // Sauvegarde dans Documents/Solfa Studio/Captures (rechargée avec le projet)
+    auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                   .getChildFile ("Solfa Studio").getChildFile ("Captures");
+    dir.createDirectory();
+    auto file = dir.getNonexistentChildFile ("Capture " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"), ".flac");
+    bool written = false;
+    {
+        juce::FlacAudioFormat flac;
+        if (auto out = file.createOutputStream())
+        {
+            auto* raw = out.release();
+            if (std::unique_ptr<juce::AudioFormatWriter> w { flac.createWriterFor (raw, sr, 2, 24, {}, 0) })
+                written = w->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+            else
+                delete raw;
+        }
+    }
+    if (! written)
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        lastError = juce::String::fromUTF8 ("impossible d'enregistrer la capture dans Documents/Solfa Studio.");
+        state = State::error;
+        return;
+    }
+
+    contentStart = a;
+    fromCapture = true;
+    doLoad (file);
+}
+
+void Session::renderHostPlayback (juce::AudioBuffer<float>& buffer, int numSamples, int64_t hostPos) noexcept
+{
+    playhead = hostPos + numSamples;
+    const juce::SpinLock::ScopedTryLockType sl (playLock);
+    if (! sl.isLocked())
+        return;
+    const AudioData* d = listenEdited.load() ? playEdited.get() : playOriginal.get();
+    if (d == nullptr) return;
+    const int64_t len = d->length(), start = contentStart.load();
+    const int outCh = buffer.getNumChannels();
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const int64_t p = hostPos + i;
+        if (p < start || p >= len) continue; // hors du passage capturé : la piste passe telle quelle
+        for (int c = 0; c < outCh; ++c)
+            buffer.setSample (c, i, d->channels[(size_t) std::min (c, d->numChannels() - 1)][(size_t) p]);
+    }
+}
+
+//==============================================================================
 bool Session::exportTo (const juce::File& dest, const juce::String& format, juce::String& err)
 {
     std::shared_ptr<const AudioData> d;
@@ -375,6 +562,8 @@ juce::ValueTree Session::toState() const
     t.setProperty ("version", 1, nullptr);
     std::lock_guard<std::mutex> l (dataMutex);
     t.setProperty ("file", currentFile.getFullPathName(), nullptr);
+    t.setProperty ("contentStart", (double) contentStart.load() / sampleRate.load(), nullptr);
+    t.setProperty ("fromCapture", fromCapture.load(), nullptr);
     const double sr = sampleRate.load();
     for (auto& n : notes)
     {
@@ -404,9 +593,15 @@ void Session::restoreState (const juce::ValueTree& t)
                 pendingEdits.push_back ({ tt, juce::jlimit (-kMaxShift, kMaxShift, sh) });
         }
     }
+    const double cs = (double) t.getProperty ("contentStart", 0.0);
+    contentStart = (std::isfinite (cs) && cs >= 0.0 && cs < kMaxSeconds) ? (int64_t) (cs * sampleRate.load()) : 0;
+    fromCapture = (bool) t.getProperty ("fromCapture", false);
     juce::String err;
     if (juce::File::isAbsolutePath (f.getFullPathName()) && f.existsAsFile())
-        loadFile (f, err);
+    {
+        armCapture (false);
+        loadFile (f, err, true);
+    }
 }
 
 } // namespace solfa

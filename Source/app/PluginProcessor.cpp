@@ -14,6 +14,9 @@ SolfaProcessor::BusesProperties SolfaProcessor::makeBuses()
 
 SolfaProcessor::SolfaProcessor() : AudioProcessor (makeBuses())
 {
+    // Dans un DAW, Solfa est prêt à capturer la piste dès son insertion
+    if (juce::PluginHostType::getPluginLoadedAs() != wrapperType_Standalone)
+        session.armCapture (true);
 }
 
 bool SolfaProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -33,43 +36,57 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
+    const bool ready = session.getState() == solfa::Session::State::ready;
 
-    // Synchronisation avec le transport du DAW
-    if (! isStandalone() && followHost.load())
+    if (isStandalone())
     {
-        if (auto* ph = getPlayHead())
+        if (! ready || ! session.renderPlayback (buffer, n))
+            buffer.clear(); // logiciel autonome : jamais de retour micro vers les enceintes
+        return;
+    }
+
+    // ---- Plugin : position et état du transport du DAW ---------------------
+    bool hostPlaying = false;
+    int64_t hostPos = -1;
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
         {
-            if (auto pos = ph->getPosition())
-            {
-                const bool hostPlaying = pos->getIsPlaying();
-                if (hostPlaying)
-                {
-                    if (auto t = pos->getTimeInSamples())
-                        session.playhead = juce::jmax<juce::int64> (0, *t);
-                    session.playing = true;
-                    session.loop = false;
-                }
-                else if (hostWasPlaying)
-                {
-                    session.playing = false;
-                }
-                hostWasPlaying = hostPlaying;
-            }
+            hostPlaying = pos->getIsPlaying() || pos->getIsRecording();
+            if (auto t = pos->getTimeInSamples())
+                hostPos = *t;
         }
+    if (hostPos >= 0)
+        session.noteHostPosition (hostPos);
+
+    // ---- Capture : la piste traverse le plugin et Solfa l'enregistre --------
+    if (session.isCaptureArmed())
+    {
+        if (hostPlaying && hostPos >= 0)
+            session.captureInput (buffer, n, hostPos);
+        else if (session.isCapturing())
+            session.requestCaptureFinish(); // lecture arrêtée : on lance l'analyse
+        hostWasPlaying = hostPlaying;
+        return;
     }
 
-    const bool fileLoaded = session.getState() == solfa::Session::State::ready;
-    if (fileLoaded)
+    if (! ready)
+        return; // rien de chargé : la piste passe telle quelle
+
+    // ---- Lecture calée sur le projet ---------------------------------------
+    if (followHost.load() && hostPlaying && hostPos >= 0)
     {
-        // Le fichier remplace l'entrée : si le verrou est pris, on rend du silence (jamais de clic)
-        if (! session.renderPlayback (buffer, n))
-            buffer.clear();
+        session.playing = false; // la lecture interne cède la place au DAW
+        session.renderHostPlayback (buffer, n, hostPos);
+        hostWasPlaying = true;
+        return;
     }
-    else if (isStandalone())
-    {
-        buffer.clear(); // logiciel autonome : jamais de retour micro vers les enceintes
-    }
-    // Sinon (plugin) : l'entrée traverse le plugin sans modification.
+    if (hostWasPlaying && ! hostPlaying && hostPos >= 0)
+        session.playhead = hostPos; // à l'arrêt, la tête de lecture reste où le DAW s'est arrêté
+    hostWasPlaying = hostPlaying;
+
+    // ---- Lecture interne (bouton Lecture de Solfa) --------------------------
+    if (session.playing.load())
+        session.renderPlayback (buffer, n);
 }
 
 juce::AudioProcessorEditor* SolfaProcessor::createEditor()

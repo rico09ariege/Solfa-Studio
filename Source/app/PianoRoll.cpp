@@ -13,7 +13,7 @@ juce::String noteName (int midi)
     static const char* names[] = { "Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si" };
     const int pc = ((midi % 12) + 12) % 12;
     const int octave = (int) std::floor (midi / 12.0) - 2; // Do3 = 60 (convention française)
-    return juce::String (juce::CharPointer_UTF8 (names[pc])) + juce::String (octave);
+    return juce::String::fromUTF8 (names[pc]) + juce::String (octave);
 }
 
 static bool isBlackKey (int midi)
@@ -22,9 +22,11 @@ static bool isBlackKey (int midi)
     return pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
 }
 
+static float smoothFactor (float dt, float tau) { return 1.0f - std::exp (-dt / tau); }
+static float easeOut (float x) { x = juce::jlimit (0.0f, 1.0f, x); return 1.0f - (1.0f - x) * (1.0f - x) * (1.0f - x); }
+
 PianoRoll::PianoRoll (Session& s) : session (s)
 {
-    setWantsKeyboardFocus (false);
     setOpaque (true);
 }
 
@@ -33,70 +35,164 @@ juce::Rectangle<float> PianoRoll::gridArea() const
     return getLocalBounds().toFloat().withTrimmedLeft ((float) keysWidth).withTrimmedTop ((float) rulerHeight);
 }
 
-double PianoRoll::xToSeconds (float x) const { return viewStart + (double) (x - gridArea().getX()) / pxPerSecond; }
-float PianoRoll::secondsToX (double s) const { return gridArea().getX() + (float) ((s - viewStart) * pxPerSecond); }
-float PianoRoll::pitchToY (float midi) const { return gridArea().getY() + (topMidi - midi) * semitoneH; }
-float PianoRoll::yToPitch (float y) const { return topMidi - (y - gridArea().getY()) / semitoneH; }
+double PianoRoll::xToSeconds (float x) const { return view.start + (double) (x - gridArea().getX()) / view.pxPerSec; }
+float PianoRoll::secondsToX (double s) const { return gridArea().getX() + (float) ((s - view.start) * view.pxPerSec); }
+float PianoRoll::pitchToY (float midi) const { return gridArea().getY() + (view.topMidi - midi) * view.semitoneH; }
+float PianoRoll::yToPitch (float y) const { return view.topMidi - (y - gridArea().getY()) / view.semitoneH; }
+
+//==============================================================================
+PianoRoll::View PianoRoll::clamped (View v) const
+{
+    const auto area = gridArea();
+    const double dur = (double) session.getLength() / session.getSampleRate();
+    v.pxPerSec = juce::jlimit (5.0, 4000.0, v.pxPerSec);
+    v.semitoneH = juce::jlimit (8.0f, 48.0f, v.semitoneH);
+    const double visible = (double) area.getWidth() / v.pxPerSec;
+    v.start = juce::jlimit (0.0, std::max (0.0, dur - visible * 0.5), v.start);
+    v.topMidi = juce::jlimit (24.0f + area.getHeight() / v.semitoneH, 108.0f, v.topMidi);
+    return v;
+}
+
+void PianoRoll::setTarget (View v, bool immediate)
+{
+    target = clamped (v);
+    if (immediate)
+        view = target;
+    repaint();
+}
 
 void PianoRoll::refresh()
 {
     const auto v = session.getNotesVersion();
-    if (v == version && drag != Drag::notes)
-        return;
-    const bool firstLoad = notes.empty();
+    if (v == version || drag == Drag::notes)
+        return; // pendant un glisser, on garde l'aperçu local
     version = v;
-    if (drag == Drag::notes)
-        return; // on garde l'aperçu local pendant le glisser
-    notes = session.getNotes();
+
+    auto fresh = session.getNotes();
+    const bool newAnalysis = fresh.size() != notes.size()
+                             || (! fresh.empty() && ! notes.empty() && fresh.front().start != notes.front().start);
+    notes = std::move (fresh);
     frames = session.getFrames();
     maxLevel = 1.0e-6f;
     for (auto& n : notes)
         maxLevel = std::max (maxLevel, n.level);
-    for (auto it = selection.begin(); it != selection.end();)
-        it = (*it >= (int) notes.size()) ? selection.erase (it) : std::next (it);
-    if (firstLoad && ! notes.empty())
-        fitAll();
+    maxFrameRms = 1.0e-6f;
+    for (auto& f : frames)
+        maxFrameRms = std::max (maxFrameRms, f.rms);
+
+    const size_t N = notes.size();
+    if (newAnalysis)
+    {
+        animPitch.resize (N);
+        appear.resize (N);
+        selGlow.assign (N, 0.0f);
+        hoverGlow.assign (N, 0.0f);
+        for (size_t i = 0; i < N; ++i)
+        {
+            animPitch[i] = notes[i].editedPitch();
+            appear[i] = -0.012f * (float) std::min<size_t> (i, 60); // apparition en cascade
+        }
+        selection.clear();
+        if (onSelectionChanged) onSelectionChanged();
+        if (N > 0) fitAll (false);
+    }
     repaint();
 }
 
-void PianoRoll::fitAll()
+void PianoRoll::tick (float dt)
+{
+    dt = juce::jlimit (0.0f, 0.1f, dt);
+    time += dt;
+    bool moving = false;
+
+    // ---- Vue ---------------------------------------------------------------
+    const float kv = smoothFactor (dt, 0.085f);
+    auto approach = [&] (auto& cur, auto tgt, double eps)
+    {
+        if (std::abs ((double) (tgt - cur)) > eps) { cur += (tgt - cur) * kv; moving = true; }
+        else cur = tgt;
+    };
+    approach (view.start, target.start, 1.0e-4);
+    {
+        double lc = std::log (view.pxPerSec), lt = std::log (target.pxPerSec);
+        approach (lc, lt, 1.0e-4);
+        view.pxPerSec = std::exp (lc);
+    }
+    approach (view.semitoneH, target.semitoneH, 1.0e-3f);
+    approach (view.topMidi, target.topMidi, 1.0e-3f);
+
+    // ---- Notes -------------------------------------------------------------
+    const float kp = smoothFactor (dt, 0.06f), kg = smoothFactor (dt, 0.09f);
+    for (size_t i = 0; i < notes.size() && i < animPitch.size(); ++i)
+    {
+        const float tp = notes[i].editedPitch();
+        if (std::abs (tp - animPitch[i]) > 1.0e-3f) { animPitch[i] += (tp - animPitch[i]) * kp; moving = true; }
+        else animPitch[i] = tp;
+        if (appear[i] < 1.0f) { appear[i] = std::min (1.0f, appear[i] + dt / 0.32f); moving = true; }
+        const float ts = selection.count ((int) i) ? 1.0f : 0.0f;
+        if (std::abs (ts - selGlow[i]) > 1.0e-3f) { selGlow[i] += (ts - selGlow[i]) * kg; moving = true; }
+        const float th = (int) i == hover ? 1.0f : 0.0f;
+        if (std::abs (th - hoverGlow[i]) > 1.0e-3f) { hoverGlow[i] += (th - hoverGlow[i]) * kg; moving = true; }
+    }
+
+    // ---- Tête de lecture et défilement automatique ------------------------
+    const auto ph = session.playhead.load();
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    if (ph != lastPlayhead) { lastPlayhead = ph; lastPlayheadTime = now; }
+    const bool running = now - lastPlayheadTime < 0.25;
+    if (running && drag == Drag::none)
+    {
+        const double t = visualPlayheadSeconds();
+        const double visible = (double) gridArea().getWidth() / target.pxPerSec;
+        if (t > target.start + visible * 0.88 || t < target.start)
+        {
+            View v = target;
+            v.start = t - visible * 0.12;
+            setTarget (v, false);
+        }
+        moving = true;
+    }
+
+    if (moving)
+        repaint();
+}
+
+double PianoRoll::visualPlayheadSeconds() const
 {
     const double sr = session.getSampleRate();
-    const double dur = std::max (1.0, (double) session.getLength() / sr);
-    const float w = std::max (100.0f, gridArea().getWidth());
-    pxPerSecond = (double) w / (dur * 1.02);
-    viewStart = 0.0;
-
-    float lo = 127.0f, hi = 0.0f;
-    for (auto& n : notes)
-    {
-        lo = std::min (lo, n.editedPitch());
-        hi = std::max (hi, n.editedPitch());
-    }
-    if (notes.empty()) { lo = 48.0f; hi = 72.0f; }
-    const float span = std::max (12.0f, hi - lo + 6.0f);
-    semitoneH = juce::jlimit (8.0f, 40.0f, gridArea().getHeight() / span);
-    const float visible = gridArea().getHeight() / semitoneH;
-    topMidi = (hi + lo) * 0.5f + visible * 0.5f;
-    clampView();
-    repaint();
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const double since = now - lastPlayheadTime;
+    // Entre deux blocs audio, on extrapole pour un mouvement parfaitement fluide
+    const double extra = since < 0.25 ? std::min (since, 0.12) : 0.0;
+    return (double) lastPlayhead / sr + extra;
 }
 
-void PianoRoll::clampView()
+void PianoRoll::fitAll (bool animate)
 {
-    const double dur = (double) session.getLength() / session.getSampleRate();
-    const double visible = (double) gridArea().getWidth() / pxPerSecond;
-    viewStart = juce::jlimit (0.0, std::max (0.0, dur - visible * 0.5), viewStart);
-    topMidi = juce::jlimit (24.0f + gridArea().getHeight() / semitoneH, 108.0f, topMidi);
+    const auto area = gridArea();
+    const double sr = session.getSampleRate();
+    const double dur = std::max (1.0, (double) session.getLength() / sr);
+    View v;
+    v.pxPerSec = (double) std::max (100.0f, area.getWidth()) / (dur * 1.02);
+    v.start = 0.0;
+
+    float lo = 127.0f, hi = 0.0f;
+    for (auto& n : notes) { lo = std::min (lo, n.editedPitch()); hi = std::max (hi, n.editedPitch()); }
+    if (notes.empty()) { lo = 48.0f; hi = 72.0f; }
+    const float span = std::max (12.0f, hi - lo + 6.0f);
+    v.semitoneH = juce::jlimit (8.0f, 40.0f, area.getHeight() / span);
+    v.topMidi = (hi + lo) * 0.5f + area.getHeight() / v.semitoneH * 0.5f;
+    setTarget (v, ! animate);
 }
 
 void PianoRoll::zoomTime (float factor, float anchorX)
 {
-    const double anchorSec = xToSeconds (anchorX);
-    pxPerSecond = juce::jlimit (5.0, 4000.0, pxPerSecond * factor);
-    viewStart = anchorSec - (double) (anchorX - gridArea().getX()) / pxPerSecond;
-    clampView();
-    repaint();
+    const auto area = gridArea();
+    const double anchorSec = target.start + (double) (anchorX - area.getX()) / target.pxPerSec;
+    View v = target;
+    v.pxPerSec = juce::jlimit (5.0, 4000.0, target.pxPerSec * factor);
+    v.start = anchorSec - (double) (anchorX - area.getX()) / v.pxPerSec;
+    setTarget (v, false);
 }
 
 void PianoRoll::selectAll()
@@ -122,28 +218,95 @@ void PianoRoll::clearSelection()
     repaint();
 }
 
-juce::Rectangle<float> PianoRoll::blobBounds (const Note& n, bool original) const
+juce::Rectangle<float> PianoRoll::blobBounds (int i, bool original) const
 {
+    const auto& n = notes[(size_t) i];
     const double sr = session.getSampleRate();
     const float x1 = secondsToX ((double) n.start / sr);
     const float x2 = secondsToX ((double) n.end / sr);
     const float lvl = juce::jlimit (0.0f, 1.0f, n.level / maxLevel);
-    const float h = juce::jlimit (8.0f, semitoneH * 0.95f, semitoneH * (0.45f + 0.55f * std::sqrt (lvl)));
-    const float cy = pitchToY (original ? n.pitchCenter : n.editedPitch());
-    return { x1, cy - h * 0.5f, std::max (3.0f, x2 - x1 - 1.0f), h };
+    float h = juce::jlimit (7.0f, view.semitoneH * 0.86f, view.semitoneH * (0.40f + 0.48f * std::sqrt (lvl)));
+    const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
+    h *= 0.55f + 0.45f * ap;
+    const float pitch = original ? n.pitchCenter
+                                 : ((size_t) i < animPitch.size() ? animPitch[(size_t) i] : n.editedPitch());
+    const float cy = pitchToY (pitch);
+    return { x1, cy - h * 0.5f, std::max (3.0f, x2 - x1 - 1.5f), h };
+}
+
+juce::Path PianoRoll::blobShape (int i, juce::Rectangle<float> b) const
+{
+    // Forme organique : l'épaisseur suit le volume de la note (fine à l'attaque et à la fin)
+    const auto& n = notes[(size_t) i];
+    const double sr = session.getSampleRate();
+    std::vector<juce::Point<float>> pts; // x, demi-épaisseur
+    const float maxHalf = b.getHeight() * 0.5f;
+    for (int f = n.firstFrame; f <= n.lastFrame && f < (int) frames.size(); ++f)
+    {
+        float a = 0.0f; int c = 0;
+        for (int k = std::max (n.firstFrame, f - 2); k <= std::min (n.lastFrame, f + 2) && k < (int) frames.size(); ++k)
+        { a += frames[(size_t) k].rms; ++c; }
+        a = c > 0 ? a / (float) c : 0.0f;
+        const float half = maxHalf * (0.32f + 0.68f * std::sqrt (juce::jlimit (0.0f, 1.0f, a / maxFrameRms)));
+        pts.push_back ({ juce::jlimit (b.getX(), b.getRight(), secondsToX ((double) frames[(size_t) f].sample / sr)), half });
+    }
+    juce::Path p;
+    if (pts.size() < 3 || b.getWidth() < 10.0f)
+    {
+        p.addRoundedRectangle (b, b.getHeight() * 0.5f);
+        return p;
+    }
+    const float cy = b.getCentreY();
+    const float endHalf = std::min (pts.front().y, pts.back().y);
+    const float r0 = std::min (endHalf, b.getWidth() * 0.25f);
+    // Points intérieurs seulement (les extrémités sont des arrondis), un tous les ~4 px
+    std::vector<juce::Point<float>> q;
+    for (auto& pt : pts)
+        if (pt.x > b.getX() + r0 + 1.0f && pt.x < b.getRight() - r0 - 1.0f && (q.empty() || pt.x - q.back().x >= 4.0f))
+            q.push_back (pt);
+    q.insert (q.begin(), { b.getX() + r0, pts.front().y });
+    q.push_back ({ b.getRight() - r0, pts.back().y });
+
+    auto edge = [&] (juce::Path& path, bool top)
+    {
+        // Courbe lissée : quadratiques passant par les milieux
+        const float sgn = top ? -1.0f : 1.0f;
+        const size_t n = q.size();
+        for (size_t k = 1; k + 1 < n; ++k)
+        {
+            const size_t a0 = top ? k : n - 1 - k;
+            const size_t a1 = top ? k + 1 : n - 2 - k;
+            const auto c = q[a0];
+            const auto nx = q[a1];
+            path.quadraticTo (c.x, cy + sgn * c.y, (c.x + nx.x) * 0.5f, cy + sgn * (c.y + nx.y) * 0.5f);
+        }
+        const auto last = top ? q.back() : q.front();
+        path.lineTo (last.x, cy + sgn * last.y);
+    };
+
+    p.startNewSubPath (q.front().x, cy - q.front().y);
+    edge (p, true);
+    p.quadraticTo (b.getRight(), cy - q.back().y, b.getRight(), cy);
+    p.quadraticTo (b.getRight(), cy + q.back().y, q.back().x, cy + q.back().y);
+    edge (p, false);
+    p.quadraticTo (b.getX(), cy + q.front().y, b.getX(), cy);
+    p.quadraticTo (b.getX(), cy - q.front().y, q.front().x, cy - q.front().y);
+    p.closeSubPath();
+    return p;
 }
 
 int PianoRoll::hitNote (juce::Point<float> p) const
 {
     for (int i = (int) notes.size() - 1; i >= 0; --i)
-        if (blobBounds (notes[(size_t) i]).expanded (0.0f, 3.0f).contains (p))
+        if (blobBounds (i).expanded (0.0f, 4.0f).contains (p))
             return i;
     return -1;
 }
 
 void PianoRoll::resized()
 {
-    clampView();
+    target = clamped (target);
+    view = clamped (view);
 }
 
 //==============================================================================
@@ -152,70 +315,107 @@ void PianoRoll::paint (juce::Graphics& g)
     g.fillAll (bg);
     const auto area = gridArea();
     const double sr = session.getSampleRate();
+    const float sh = view.semitoneH;
 
     // ---- Lignes de hauteur -----------------------------------------------
-    const int midiTop = (int) std::ceil (topMidi);
+    const int midiTop = (int) std::ceil (view.topMidi);
     const int midiBottom = (int) std::floor (yToPitch (area.getBottom()));
     for (int m = midiTop; m >= midiBottom - 1; --m)
     {
         const float y = pitchToY ((float) m + 0.5f);
         g.setColour (isBlackKey (m) ? laneBlack : laneWhite);
-        g.fillRect (area.getX(), y, area.getWidth(), semitoneH);
-        g.setColour (((m % 12) + 12) % 12 == 0 ? line : grid);
-        g.drawHorizontalLine ((int) (y + semitoneH), area.getX(), area.getRight());
+        g.fillRect (area.getX(), y, area.getWidth(), sh);
+        const bool octave = ((m % 12) + 12) % 12 == 0;
+        g.setColour (octave ? line.withAlpha (0.9f) : grid.withAlpha (0.8f));
+        g.fillRect (area.getX(), y + sh - (octave ? 1.0f : 0.5f), area.getWidth(), octave ? 1.0f : 0.5f);
     }
 
     // ---- Grille de temps --------------------------------------------------
     static const double steps[] = { 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120 };
     double step = 120;
     for (double s : steps)
-        if (s * pxPerSecond >= 90.0) { step = s; break; }
-    const double t0 = std::floor (viewStart / step) * step;
+        if (s * view.pxPerSec >= 90.0) { step = s; break; }
+    const double t0 = std::floor (view.start / step) * step;
     const double t1 = xToSeconds (area.getRight());
-    g.setColour (grid.brighter (0.15f));
-    for (double t = t0; t <= t1; t += step)
-        g.drawVerticalLine ((int) secondsToX (t), area.getY(), area.getBottom());
+    for (double t = t0; t <= t1 + step; t += step)
+    {
+        g.setColour (grid.brighter (0.25f).withAlpha (0.7f));
+        g.fillRect (secondsToX (t), area.getY(), 0.6f, area.getHeight());
+        g.setColour (grid.brighter (0.1f).withAlpha (0.35f));
+        g.fillRect (secondsToX (t + step * 0.5), area.getY(), 0.5f, area.getHeight());
+    }
 
-    // ---- Notes ------------------------------------------------------------
+    // Passage capturé dans le DAW : légère bande d'indication
     g.saveState();
     g.reduceClipRegion (area.toNearestInt());
 
+    // ---- Notes ------------------------------------------------------------
     for (int i = 0; i < (int) notes.size(); ++i)
     {
         const auto& n = notes[(size_t) i];
-        auto b = blobBounds (n);
-        if (b.getRight() < area.getX() || b.getX() > area.getRight())
+        auto b = blobBounds (i);
+        if (b.getRight() < area.getX() - 20.0f || b.getX() > area.getRight() + 20.0f)
             continue;
-        const bool sel = selection.count (i) > 0;
+        const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
+        if (ap <= 0.0f) continue;
+        const float sg = (size_t) i < selGlow.size() ? selGlow[(size_t) i] : 0.0f;
+        const float hg = (size_t) i < hoverGlow.size() ? hoverGlow[(size_t) i] : 0.0f;
+        const float radius = b.getHeight() * 0.5f;
 
-        if (n.isEdited())
+        // Fantôme : position d'origine
+        if (n.isEdited() || std::abs (animPitch[(size_t) i] - n.pitchCenter) > 0.02f)
         {
-            auto o = blobBounds (n, true);
+            auto o = blobBounds (i, true);
             juce::Path p;
             p.addRoundedRectangle (o, o.getHeight() * 0.5f);
-            juce::PathStrokeType st (1.5f);
-            const float dashes[] = { 4.0f, 3.0f };
             juce::Path dashed;
-            st.createDashedStroke (dashed, p, dashes, 2);
-            g.setColour (muted.withAlpha (0.8f));
+            const float dashes[] = { 3.5f, 3.0f };
+            juce::PathStrokeType (1.1f).createDashedStroke (dashed, p, dashes, 2);
+            g.setColour (muted.withAlpha (0.55f * ap));
             g.fillPath (dashed);
-            g.drawLine (o.getCentreX(), o.getCentreY(), b.getCentreX(), b.getCentreY(), 1.0f);
+            g.setColour (muted.withAlpha (0.35f * ap));
+            g.drawLine (o.getX() + 6.0f, o.getCentreY(), b.getX() + 6.0f, b.getCentreY(), 1.0f);
         }
 
-        g.setColour (accent.withAlpha (sel ? 1.0f : (i == hover ? 0.95f : 0.85f)));
-        g.fillRoundedRectangle (b, b.getHeight() * 0.5f);
-        if (sel)
+        const auto shape = blobShape (i, b);
+
+        // Ombre douce
+        g.setColour (juce::Colours::black.withAlpha (0.32f * ap));
+        g.fillPath (shape, juce::AffineTransform::translation (0.0f, 2.0f));
+
+        // Halo de sélection
+        if (sg > 0.01f)
         {
-            g.setColour (accent2.withAlpha (0.25f));
-            g.drawRoundedRectangle (b.expanded (3.0f), b.getHeight() * 0.5f + 3.0f, 3.0f);
-            g.setColour (accent2);
-            g.drawRoundedRectangle (b, b.getHeight() * 0.5f, 2.0f);
+            g.setColour (accent2.withAlpha (0.16f * sg * ap));
+            g.strokePath (shape, juce::PathStrokeType (7.0f * sg, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        // Corps : dégradé vertical
+        juce::ColourGradient grad (accent.brighter (0.2f + 0.12f * hg), b.getX(), b.getY(),
+                                   accent.darker (0.25f), b.getX(), b.getBottom(), false);
+        g.setGradientFill (grad);
+        g.setOpacity (ap);
+        g.fillPath (shape);
+        g.setOpacity (1.0f);
+
+        // Liseré lumineux
+        g.setColour (juce::Colours::white.withAlpha ((0.10f + 0.12f * hg) * ap));
+        g.strokePath (shape, juce::PathStrokeType (0.8f));
+
+        if (sg > 0.01f)
+        {
+            g.setColour (accent2.withAlpha (sg * ap));
+            g.strokePath (shape, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
     }
 
-    // ---- Courbe de la voix (hauteur réelle, décalée comme la note) ---------
-    for (const auto& n : notes)
+    // ---- Courbe de la voix (suit le déplacement animé de chaque note) -----
+    for (int i = 0; i < (int) notes.size(); ++i)
     {
+        const auto& n = notes[(size_t) i];
+        const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
+        if (ap <= 0.0f) continue;
+        const float offset = ((size_t) i < animPitch.size() ? animPitch[(size_t) i] : n.editedPitch()) - n.pitchCenter;
         juce::Path curve;
         bool started = false;
         for (int f = n.firstFrame; f <= n.lastFrame && f < (int) frames.size(); ++f)
@@ -223,37 +423,41 @@ void PianoRoll::paint (juce::Graphics& g)
             const auto& fr = frames[(size_t) f];
             if (! fr.voiced) { started = false; continue; }
             const float x = secondsToX ((double) fr.sample / sr);
-            const float y = pitchToY (fr.midi + n.shift);
+            const float y = pitchToY (fr.midi + offset);
             if (! started) { curve.startNewSubPath (x, y); started = true; }
             else curve.lineTo (x, y);
         }
-        g.setColour (bg.withAlpha (0.55f));
-        g.strokePath (curve, juce::PathStrokeType (3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (accent2);
-        g.strokePath (curve, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (accent2.withAlpha (0.16f * ap));
+        g.strokePath (curve, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (accent2.withAlpha (0.95f * ap));
+        g.strokePath (curve, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    // ---- Étiquette de la note sélectionnée (au-dessus du blob) -------------
+    // ---- Étiquette de la note sélectionnée --------------------------------
     if (selection.size() == 1 && *selection.begin() < (int) notes.size())
     {
-        const auto& n = notes[(size_t) *selection.begin()];
-        const auto b = blobBounds (n);
-        const int nearest = (int) std::lround (n.editedPitch());
-        const int cents = juce::roundToInt ((n.editedPitch() - (float) nearest) * 100.0f);
+        const int i = *selection.begin();
+        const float sg = (size_t) i < selGlow.size() ? selGlow[(size_t) i] : 1.0f;
+        const auto b = blobBounds (i);
+        const float p = animPitch[(size_t) i];
+        const int nearest = (int) std::lround (p);
+        const int cents = juce::roundToInt ((p - (float) nearest) * 100.0f);
         const auto label = noteName (nearest) + (cents == 0 ? juce::String() : (cents > 0 ? " +" : juce::String::fromUTF8 (" −")) + juce::String (std::abs (cents)));
-        g.setFont (mono (11.5f));
+        g.setFont (mono (11.0f));
         const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), label) + 14.0f;
-        juce::Rectangle<float> chip (b.getX(), b.getY() - 24.0f, w, 19.0f);
-        g.setColour (accent2);
+        juce::Rectangle<float> chip (b.getX(), b.getY() - 22.0f - 4.0f * (1.0f - sg), w, 18.0f);
+        g.setColour (accent2.withAlpha (sg));
         g.fillRoundedRectangle (chip, 5.0f);
-        g.setColour (bg);
+        g.setColour (bg.withAlpha (sg));
         g.drawText (label, chip, juce::Justification::centred, false);
     }
 
     // ---- Tête de lecture -------------------------------------------------
-    const float px = secondsToX ((double) session.playhead.load() / sr);
-    g.setColour (text.withAlpha (0.9f));
-    g.fillRect (px - 1.0f, area.getY(), 2.0f, area.getHeight());
+    const float px = secondsToX (visualPlayheadSeconds());
+    g.setColour (text.withAlpha (0.12f));
+    g.fillRect (px - 2.5f, area.getY(), 5.0f, area.getHeight());
+    g.setColour (text.withAlpha (0.92f));
+    g.fillRect (px - 0.75f, area.getY(), 1.5f, area.getHeight());
     g.restoreState();
 
     // ---- Règle de temps ----------------------------------------------------
@@ -261,23 +465,27 @@ void PianoRoll::paint (juce::Graphics& g)
     g.setColour (panel);
     g.fillRect (ruler);
     g.setColour (line);
-    g.drawHorizontalLine (rulerHeight - 1, ruler.getX(), ruler.getRight());
-    g.setFont (mono (11.0f));
-    for (double t = t0; t <= t1; t += step)
+    g.fillRect (ruler.getX(), ruler.getBottom() - 1.0f, ruler.getWidth(), 1.0f);
+    g.setFont (mono (10.5f));
+    g.saveState();
+    g.reduceClipRegion (ruler.toNearestInt());
+    for (double t = t0; t <= t1 + step; t += step)
     {
         const float x = secondsToX (t);
-        if (x < ruler.getX()) continue;
-        g.setColour (line);
-        g.drawVerticalLine ((int) x, ruler.getY() + 14.0f, ruler.getBottom());
+        g.setColour (line.brighter (0.2f));
+        g.fillRect (x, ruler.getBottom() - 9.0f, 1.0f, 8.0f);
+        g.fillRect (secondsToX (t + step * 0.5), ruler.getBottom() - 5.0f, 1.0f, 4.0f);
         const int mins = (int) (t / 60.0);
         const double secs = t - mins * 60.0;
         const auto label = juce::String (mins) + ":" + (secs < 10.0 ? "0" : "") + juce::String (secs, step < 1.0 ? 1 : 0);
         g.setColour (muted);
-        g.drawText (label, juce::Rectangle<float> (x + 4.0f, ruler.getY(), 60.0f, 16.0f), juce::Justification::centredLeft, false);
+        g.drawText (label, juce::Rectangle<float> (x + 4.0f, ruler.getY() + 2.0f, 60.0f, 14.0f), juce::Justification::centredLeft, false);
     }
     juce::Path tri;
-    tri.addTriangle (px - 6.0f, ruler.getY() + 2.0f, px + 6.0f, ruler.getY() + 2.0f, px, ruler.getY() + 12.0f);
-    if (px >= ruler.getX()) { g.setColour (text); g.fillPath (tri); }
+    tri.addTriangle (px - 5.5f, ruler.getY() + 3.0f, px + 5.5f, ruler.getY() + 3.0f, px, ruler.getY() + 12.0f);
+    g.setColour (text);
+    g.fillPath (tri);
+    g.restoreState();
 
     // ---- Clavier ------------------------------------------------------------
     auto keys = getLocalBounds().toFloat().withWidth ((float) keysWidth).withTrimmedTop ((float) rulerHeight);
@@ -285,26 +493,29 @@ void PianoRoll::paint (juce::Graphics& g)
     g.fillRect (getLocalBounds().toFloat().withWidth ((float) keysWidth).withHeight ((float) rulerHeight));
     g.saveState();
     g.reduceClipRegion (keys.toNearestInt());
+    int selPitch = -1000;
+    if (selection.size() == 1 && *selection.begin() < (int) animPitch.size())
+        selPitch = (int) std::lround (animPitch[(size_t) *selection.begin()]);
     for (int m = midiTop; m >= midiBottom - 1; --m)
     {
         const float y = pitchToY ((float) m + 0.5f);
         const bool black = isBlackKey (m);
-        g.setColour (black ? keyBlack : keyWhite);
-        g.fillRect (keys.getX(), y, keys.getWidth(), semitoneH);
-        g.setColour (line);
-        g.drawHorizontalLine ((int) (y + semitoneH), keys.getX(), keys.getRight());
-        const bool label = ((m % 12) + 12) % 12 == 0 || (! black && semitoneH >= 15.0f);
-        if (label)
+        g.setColour (m == selPitch ? accent2.withAlpha (0.35f) : (black ? keyBlack : keyWhite));
+        g.fillRect (keys.getX(), y, keys.getWidth(), sh);
+        g.setColour (line.withAlpha (0.8f));
+        g.fillRect (keys.getX(), y + sh - 0.5f, keys.getWidth(), 0.5f);
+        const bool isC = ((m % 12) + 12) % 12 == 0;
+        if (isC || (! black && sh >= 15.0f) || m == selPitch)
         {
-            g.setColour (black ? muted : text.withAlpha (((m % 12) + 12) % 12 == 0 ? 1.0f : 0.7f));
-            g.setFont (mono (juce::jmin (11.0f, semitoneH * 0.7f)));
-            g.drawText (noteName (m), juce::Rectangle<float> (keys.getX(), y, keys.getWidth() - 8.0f, semitoneH),
+            g.setColour (m == selPitch ? text : (black ? muted : text.withAlpha (isC ? 0.95f : 0.6f)));
+            g.setFont (mono (juce::jmin (10.5f, sh * 0.68f)));
+            g.drawText (noteName (m), juce::Rectangle<float> (keys.getX(), y, keys.getWidth() - 8.0f, sh),
                         juce::Justification::centredRight, false);
         }
     }
     g.restoreState();
     g.setColour (line);
-    g.drawVerticalLine (keysWidth - 1, 0.0f, (float) getHeight());
+    g.fillRect ((float) keysWidth - 1.0f, 0.0f, 1.0f, (float) getHeight());
 }
 
 //==============================================================================
@@ -315,11 +526,16 @@ void PianoRoll::mouseMove (const juce::MouseEvent& e)
     setMouseCursor (h >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
 }
 
+void PianoRoll::mouseExit (const juce::MouseEvent&)
+{
+    hover = -1;
+}
+
 void PianoRoll::mouseDown (const juce::MouseEvent& e)
 {
     downPos = e.position;
-    downViewStart = viewStart;
-    downTopMidi = topMidi;
+    downView = view;
+    target = view; // on interrompt toute animation de vue
     const double sr = session.getSampleRate();
 
     if (e.position.y < (float) rulerHeight && e.position.x > (float) keysWidth)
@@ -371,20 +587,22 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
             break;
 
         case Drag::pan:
-            viewStart = downViewStart - (double) (e.position.x - downPos.x) / pxPerSecond;
-            topMidi = downTopMidi + (e.position.y - downPos.y) / semitoneH;
-            clampView();
-            repaint();
+        {
+            View v = downView;
+            v.start = downView.start - (double) (e.position.x - downPos.x) / downView.pxPerSec;
+            v.topMidi = downView.topMidi + (e.position.y - downPos.y) / downView.semitoneH;
+            setTarget (v, true);
             break;
+        }
 
         case Drag::notes:
         {
             if (dragAnchor < 0 || dragAnchor >= (int) notes.size()) break;
-            const float raw = -(e.position.y - downPos.y) / semitoneH;
+            const float raw = -(e.position.y - downPos.y) / view.semitoneH;
             const auto& a = notes[(size_t) dragAnchor];
             const float startPitch = a.pitchCenter + dragStartShifts[(size_t) dragAnchor];
             float delta = raw;
-            // Par défaut : la note s'aimante aux demi-tons. Alt (ou Ctrl) : réglage fin libre.
+            // Par défaut, la note s'aimante aux demi-tons. Alt (ou Ctrl) : réglage fin libre.
             if (! (e.mods.isAltDown() || e.mods.isCtrlDown() || e.mods.isCommandDown()))
                 delta = std::round (startPitch + raw) - startPitch;
             for (int i : selection)
@@ -412,11 +630,7 @@ void PianoRoll::mouseUp (const juce::MouseEvent&)
             }
         drag = Drag::none;
         if (! idx.empty())
-        {
-            // on remet l'état d'avant pour que l'annulation enregistre le bon « avant »
-            for (int i : idx) notes[(size_t) i].shift = dragStartShifts[(size_t) i];
             session.setShifts (idx, vals, true, juce::String::fromUTF8 ("Déplacer la note"));
-        }
     }
     drag = Drag::none;
     setMouseCursor (hover >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
@@ -425,7 +639,7 @@ void PianoRoll::mouseUp (const juce::MouseEvent&)
 void PianoRoll::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const int h = hitNote (e.position);
-    if (h < 0) return;
+    if (h < 0) { fitAll(); return; }
     if (! selection.count (h)) selection = { h };
     std::vector<int> idx;
     std::vector<float> vals;
@@ -443,24 +657,25 @@ void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 {
     if (e.mods.isCtrlDown() || e.mods.isCommandDown())
     {
-        zoomTime (std::pow (1.15f, w.deltaY * 6.0f), e.position.x);
+        zoomTime (std::pow (1.18f, w.deltaY * 6.0f), e.position.x);
         return;
     }
+    View v = target;
     if (e.mods.isAltDown())
     {
-        const float anchorPitch = yToPitch (e.position.y);
-        semitoneH = juce::jlimit (8.0f, 48.0f, semitoneH * std::pow (1.12f, w.deltaY * 6.0f));
-        topMidi = anchorPitch + (e.position.y - gridArea().getY()) / semitoneH;
-        clampView();
-        repaint();
-        return;
+        const float anchorPitch = target.topMidi - (e.position.y - gridArea().getY()) / target.semitoneH;
+        v.semitoneH = juce::jlimit (8.0f, 48.0f, target.semitoneH * std::pow (1.14f, w.deltaY * 6.0f));
+        v.topMidi = anchorPitch + (e.position.y - gridArea().getY()) / v.semitoneH;
     }
-    if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
-        viewStart -= (double) (w.deltaX != 0.0f ? w.deltaX : w.deltaY) * 300.0 / pxPerSecond;
+    else if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
+    {
+        v.start -= (double) (w.deltaX != 0.0f ? w.deltaX : w.deltaY) * 360.0 / target.pxPerSec;
+    }
     else
-        topMidi += w.deltaY * 12.0f;
-    clampView();
-    repaint();
+    {
+        v.topMidi += w.deltaY * 14.0f;
+    }
+    setTarget (v, false);
 }
 
 void PianoRoll::mouseMagnify (const juce::MouseEvent& e, float scale)

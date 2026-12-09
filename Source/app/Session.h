@@ -9,6 +9,7 @@
 #include "NoteModel.h"
 #include "Renderer.h"
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -27,7 +28,7 @@ public:
 
     // ---- Fichier ---------------------------------------------------------
     /** Charge un fichier (en arrière-plan). Renvoie false si refusé d'emblée. */
-    bool loadFile (const juce::File& file, juce::String& errorOut);
+    bool loadFile (const juce::File& file, juce::String& errorOut, bool keepContentInfo = false);
     void setProcessingSampleRate (double sr);
 
     State getState() const noexcept { return state.load(); }
@@ -56,6 +57,21 @@ public:
     std::atomic<bool> loop { true };
     std::atomic<bool> listenEdited { true }; // Avant / Après
     std::atomic<int64_t> playhead { 0 };
+
+    // ---- Capture de la piste depuis le DAW (mode plugin) -------------------
+    void armCapture (bool shouldArm);
+    bool isCaptureArmed() const noexcept { return captureArmed.load(); }
+    bool isCapturing() const noexcept { return captureActive.load(); }
+    double getCapturedSeconds() const noexcept;
+    /** Thread audio : enregistre l'entrée à sa position sur la timeline du projet. */
+    void captureInput (const juce::AudioBuffer<float>& in, int numSamples, int64_t hostPos) noexcept;
+    /** Thread audio : position du curseur du DAW (pour préparer la mémoire à l'avance). */
+    void noteHostPosition (int64_t pos) noexcept { hostPosHint = pos; }
+    void requestCaptureFinish() noexcept { captureFinishRequested = true; notify(); }
+    /** Thread audio : remplace l'entrée par la version de Solfa, calée sur la timeline. */
+    void renderHostPlayback (juce::AudioBuffer<float>& buffer, int numSamples, int64_t hostPos) noexcept;
+    int64_t getContentStart() const noexcept { return contentStart.load(); }
+    bool isFromCapture() const noexcept { return fromCapture.load(); }
 
     // ---- Export -----------------------------------------------------------
     bool exportTo (const juce::File& dest, const juce::String& format, juce::String& errorOut);
@@ -99,6 +115,20 @@ private:
     std::vector<std::pair<double, float>> pendingEdits; // (secondes, décalage)
 
     class ShiftAction;
+
+    // Capture : blocs de 5 s alloués à l'avance par le thread de travail
+    static constexpr int kMaxCaptureBlocks = 720; // 60 minutes
+    void ensureCaptureBlocks();
+    void finishCapture();
+    void freeCaptureBlocks();
+    std::array<std::atomic<float*>, kMaxCaptureBlocks> capBlocks {};
+    std::vector<std::unique_ptr<float[]>> capStorage;
+    int capBlockLen = 240000;
+    std::atomic<bool> captureArmed { false }, captureActive { false }, captureFinishRequested { false };
+    std::atomic<int> audioInCapture { 0 };
+    std::atomic<int64_t> capMin { -1 }, capMax { -1 }, hostPosHint { 0 };
+    std::atomic<int64_t> contentStart { 0 };
+    std::atomic<bool> fromCapture { false };
 };
 
 } // namespace solfa

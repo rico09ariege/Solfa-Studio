@@ -19,14 +19,16 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - **Double-clic** : rend la note juste · **Corriger toute la piste** avec une force réglable (0–100 %)
 - Écoute **Avant / Après**, lecture en boucle, annuler / rétablir (Ctrl+Z / Ctrl+Y)
 - **Export** WAV 24 bits, AIFF, FLAC ou OGG
-- Dans un DAW : la lecture suit le curseur du projet, et les corrections sont **sauvegardées avec le projet**
+- Dans un DAW : **capture de la piste** — insère Solfa en premier effet de ta piste, lance la lecture du passage, arrête : Solfa analyse aussitôt. Ensuite, la version corrigée est jouée à sa place sur la timeline, et les corrections sont **sauvegardées avec le projet** (l'audio capturé est rangé dans `Documents/Solfa Studio/Captures`)
+- Interface animée en douceur : zoom, défilement, déplacement des notes, sélection, tête de lecture fluide
 
 Le changement de hauteur conserve les formants (le timbre) et ne recalcule que les zones modifiées : le reste de l'audio reste **intact, bit pour bit**.
 
 ### Limites connues (honnêtement)
 
 - Une seule voix à la fois (monophonique). Les accords ne sont pas séparés.
-- En plugin, le fichier est calé **au début du projet**. L'intégration directe avec la piste du DAW (ARA) est prévue.
+- En plugin, il faut « capturer » le passage en le lisant une fois (comme le mode Transfert de Melodyne). L'intégration directe sans capture (ARA) est prévue.
+- Si ta piste contient un plugin ARA (Melodyne…), REAPER impose qu'il soit le premier effet : retire-le ou place Solfa après.
 - Pas d'export MP3 (l'import MP3 fonctionne).
 - Les installateurs ne sont pas signés : Windows et macOS afficheront un avertissement au premier lancement.
 
