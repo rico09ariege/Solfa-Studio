@@ -39,6 +39,10 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
 
     switch (icon)
     {
+        case Icon::help:
+            g.setFont (sans (r.getHeight() * 0.48f, true));
+            g.drawText ("?", r, juce::Justification::centred, false);
+            break;
         case Icon::record:
         {
             const float rr = s * (on ? 0.95f + 0.12f * std::sin (pulse * 6.0f) : 0.9f);
@@ -344,7 +348,7 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     roll.onSelectionChanged = [this] { updateInspector(); };
 
     for (auto* b : { (juce::Button*) &openBtn, (juce::Button*) &playBtn, (juce::Button*) &stopBtn, (juce::Button*) &loopBtn,
-                     (juce::Button*) &undoBtn, (juce::Button*) &redoBtn, (juce::Button*) &fitBtn })
+                     (juce::Button*) &undoBtn, (juce::Button*) &redoBtn, (juce::Button*) &fitBtn, (juce::Button*) &helpBtn })
     {
         addAndMakeVisible (b);
         b->setWantsKeyboardFocus (false);
@@ -360,6 +364,7 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     undoBtn.onClick = [this] { session.getUndoManager().undo(); };
     redoBtn.onClick = [this] { session.getUndoManager().redo(); };
     fitBtn.onClick = [this] { roll.fitAll(); };
+    helpBtn.onClick = [this] { showHelp(); };
 
     for (auto* b : { &beforeBtn, &afterBtn })
     {
@@ -403,6 +408,26 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         addAndMakeVisible (c);
         c->onMessage = [this] (const juce::String& m) { toast = m; toastTime = 3.5f; repaint(); };
     }
+
+    drift.setSliderStyle (juce::Slider::LinearHorizontal);
+    drift.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    drift.setRange (0.0, 100.0, 1.0);
+    drift.setValue (100.0, juce::dontSendNotification);
+    drift.setTooltip (juce::String::fromUTF8 ("100 % : la voix garde ses petites variations naturelles.\n0 % : la hauteur est lissée sur le centre de chaque note (plus « droit »)."));
+    drift.onValueChange = [this] { repaint (inspectorArea); };
+    addAndMakeVisible (drift);
+
+    keyBox.setTooltip (juce::String::fromUTF8 ("Les corrections visent les notes de cette gamme"));
+    keyBox.onChange = [this]
+    {
+        const int id = keyBox.getSelectedId();
+        if (id == 1) { session.keyAuto = true; session.keyTonic = session.detectedTonic.load(); session.keyMinor = session.detectedMinor.load(); }
+        else if (id == 2) { session.keyAuto = false; session.keyTonic = -1; }
+        else if (id >= 10) { session.keyAuto = false; session.keyTonic = (id - 10) / 2; session.keyMinor = ((id - 10) % 2) == 1; }
+        roll.repaint();
+    };
+    addAndMakeVisible (keyBox);
+    refreshKeyBox();
 
     amount.setSliderStyle (juce::Slider::LinearHorizontal);
     amount.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -464,18 +489,23 @@ void SolfaEditor::resized()
     exportBtn.setBounds (h.removeFromRight (112));
     h.removeFromRight (12);
     if (captureBtn.isVisible()) { captureBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (12); }
+    helpBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
     fitBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
     redoBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
     undoBtn.setBounds (h.removeFromRight (40));
 
     auto ins = inspectorArea.reduced (20, 20);
-    ins.removeFromTop (128);  // note sélectionnée (dessinée)
-    ins.removeFromTop (30);   // libellé « Force de correction »
-    amount.setBounds (ins.removeFromTop (24));
-    ins.removeFromTop (16);
-    correctSelBtn.setBounds (ins.removeFromTop (40));
+    ins.removeFromTop (112);  // note sélectionnée (dessinée)
+    ins.removeFromTop (22);   // libellé « Tonalité »
+    keyBox.setBounds (ins.removeFromTop (32));
+    ins.removeFromTop (14 + 22);
+    amount.setBounds (ins.removeFromTop (22));
+    ins.removeFromTop (8 + 22);
+    drift.setBounds (ins.removeFromTop (22));
+    ins.removeFromTop (14);
+    correctSelBtn.setBounds (ins.removeFromTop (38));
     ins.removeFromTop (8);
-    resetBtn.setBounds (ins.removeFromTop (40));
+    resetBtn.setBounds (ins.removeFromTop (38));
     auto bottom = inspectorArea.reduced (20, 20);
     correctAllBtn.setBounds (bottom.removeFromBottom (48));
     bottom.removeFromBottom (14);
@@ -540,7 +570,7 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.setFont (sans (11.0f));
     g.drawText (juce::CharPointer_UTF8 ("NOTE SÉLECTIONNÉE"), ins.removeFromTop (16.0f), juce::Justification::centredLeft);
     ins.removeFromTop (4.0f);
-    auto big = ins.removeFromTop (54.0f);
+    auto big = ins.removeFromTop (50.0f);
     g.setColour (selTitle.isEmpty() ? muted : text);
     g.setFont (sans (selTitle.isEmpty() ? 22.0f : 44.0f, true));
     const auto title = selTitle.isEmpty() ? juce::String (juce::CharPointer_UTF8 ("Aucune")) : selTitle;
@@ -551,25 +581,22 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.drawText (selCents, big.withTrimmedLeft (tw + 12.0f).withTrimmedTop (14.0f), juce::Justification::centredLeft);
     g.setColour (muted);
     g.setFont (sans (12.5f));
-    g.drawFittedText (selInfo, ins.removeFromTop (52.0f).toNearestInt(), juce::Justification::topLeft, 3, 0.9f);
+    g.drawFittedText (selInfo, ins.removeFromTop (40.0f).toNearestInt(), juce::Justification::topLeft, 3, 0.9f);
 
-    auto lab = juce::Rectangle<float> ((float) amount.getX(), (float) amount.getY() - 28.0f, (float) amount.getWidth(), 22.0f);
-    g.setColour (text);
-    g.setFont (sans (13.5f));
-    g.drawText ("Force de correction", lab, juce::Justification::centredLeft);
-    g.setColour (muted);
-    g.setFont (mono (13.0f));
-    g.drawText (juce::String ((int) amount.getValue()) + " %", lab, juce::Justification::centredRight);
+    auto label = [&] (juce::Component& c, const juce::String& left, const juce::String& right)
+    {
+        auto lab = juce::Rectangle<float> ((float) c.getX(), (float) c.getY() - 22.0f, (float) c.getWidth(), 18.0f);
+        g.setColour (text);
+        g.setFont (sans (13.0f));
+        g.drawText (left, lab, juce::Justification::centredLeft);
+        g.setColour (muted);
+        g.setFont (mono (12.0f));
+        g.drawText (right, lab, juce::Justification::centredRight);
+    };
+    label (keyBox, juce::String::fromUTF8 ("Tonalité"), {});
+    label (amount, "Force de correction", juce::String ((int) amount.getValue()) + " %");
+    label (drift, juce::String::fromUTF8 ("Garder la dérive naturelle"), juce::String ((int) drift.getValue()) + " %");
 
-    auto tip = juce::Rectangle<float> ((float) resetBtn.getX(), (float) resetBtn.getBottom() + 18.0f,
-                                       (float) resetBtn.getWidth(), (float) (audioCard.getY() - resetBtn.getBottom() - 46));
-    g.setColour (muted);
-    g.setFont (sans (12.0f));
-    g.drawFittedText (juce::String::fromUTF8 ("Glisser une note : au demi-ton · Alt : au cent\n"
-                                              "Clic sur une note : l'écouter · Double-clic : juste\n"
-                                              "Clavier : piano · Règle : zone de travail (Z : zoom)\n"
-                                              "Ctrl + molette : zoom · A : avant / après"),
-                      tip.toNearestInt(), juce::Justification::topLeft, 6, 1.0f);
     g.setColour (muted);
     g.setFont (sans (11.0f));
     g.drawText (juce::String::fromUTF8 ("ENVOYER VERS LE DAW"), juce::Rectangle<float> ((float) audioCard.getX(), (float) audioCard.getY() - 22.0f, (float) audioCard.getWidth(), 16.0f),
@@ -624,7 +651,7 @@ void SolfaEditor::timerCallback()
     empty.setVisible (! ready);
     if (! ready) { empty.time += dt; empty.repaint(); }
 
-    for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn })
+    for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn, &helpBtn })
         b->tick (dt);
     captureBtn.setToggleState (capturing, juce::dontSendNotification);
     for (auto* c : { &audioCard, &midiCard }) { c->setEnabled (ready); c->tick (dt); }
@@ -638,6 +665,7 @@ void SolfaEditor::timerCallback()
     {
         lastVersion = session.getNotesVersion();
         updateInspector();
+        refreshKeyBox();
         repaint (headerArea);
         repaint (footerArea);
     }
@@ -701,30 +729,79 @@ void SolfaEditor::updateInspector()
 }
 
 //==============================================================================
+Key SolfaEditor::currentKey() const
+{
+    Key k;
+    k.tonic = session.keyTonic.load();
+    k.minor = session.keyMinor.load();
+    return k;
+}
+
+void SolfaEditor::refreshKeyBox()
+{
+    const int sel = session.keyAuto.load() ? 1 : (session.keyTonic.load() < 0 ? 2 : 10 + session.keyTonic.load() * 2 + (session.keyMinor.load() ? 1 : 0));
+    keyBox.clear (juce::dontSendNotification);
+    Key det; det.tonic = session.detectedTonic.load(); det.minor = session.detectedMinor.load();
+    keyBox.addItem (juce::String::fromUTF8 ("Auto : ") + juce::String::fromUTF8 (keyName (det).c_str()), 1);
+    keyBox.addItem ("Chromatique (toutes les notes)", 2);
+    keyBox.addSeparator();
+    for (int t = 0; t < 12; ++t)
+        for (int m = 0; m < 2; ++m)
+        {
+            Key k; k.tonic = t; k.minor = m == 1;
+            keyBox.addItem (juce::String::fromUTF8 (keyName (k).c_str()), 10 + t * 2 + m);
+        }
+    keyBox.setSelectedId (sel, juce::dontSendNotification);
+}
+
+void SolfaEditor::showHelp()
+{
+    auto lab = std::make_unique<juce::Label>();
+    lab->setText (juce::String::fromUTF8 (
+        "Glisser une note : la déplacer au demi-ton près\n"
+        "Alt + glisser : réglage fin, au cent près\n"
+        "Clic sur une note : l'écouter (le son suit le geste)\n"
+        "Double-clic sur une note : la rendre juste (dans la gamme)\n"
+        "Flèches haut / bas : ±1 demi-ton · Alt : ±10 cents\n"
+        "Suppr : remettre la note d'origine\n"
+        "Clic sur le clavier : note de piano de référence\n"
+        "Glisser sur la règle : zone de travail · Z : zoom dessus\n"
+        "Ctrl + molette : zoom · Alt + molette : hauteur\n"
+        "A : avant / après · Espace : lecture · F : tout afficher\n"
+        "Cartes « Voix corrigée » / « Notes MIDI » : glisse-les dans ton DAW"), juce::dontSendNotification);
+    lab->setFont (sans (14.0f));
+    lab->setColour (juce::Label::textColourId, text);
+    lab->setSize (430, 250);
+    juce::CallOutBox::launchAsynchronously (std::move (lab), helpBtn.getScreenBounds(), nullptr);
+}
+
 void SolfaEditor::correctNotes (bool allNotes)
 {
     const auto notes = session.getNotes();
     const float k = (float) amount.getValue() / 100.0f;
+    const float flatten = (1.0f - (float) drift.getValue() / 100.0f) * k;
+    const auto key = currentKey();
     std::vector<int> idx;
-    std::vector<float> vals;
+    std::vector<float> vals, flats;
     for (int i = 0; i < (int) notes.size(); ++i)
     {
         if (! allNotes && ! roll.getSelection().count (i)) continue;
         const auto& n = notes[(size_t) i];
-        // Rapproche la note de la note juste la plus proche, selon la force choisie
-        const float target = std::round (n.editedPitch());
+        // Rapproche la note de la note de la gamme la plus proche, selon la force choisie
+        const float target = (float) nearestInScale (n.editedPitch(), key);
         idx.push_back (i);
         vals.push_back (n.shift + (target - n.editedPitch()) * k);
+        flats.push_back (flatten);
     }
     if (! idx.empty())
-        session.setShifts (idx, vals, true, allNotes ? "Corriger toute la piste" : "Corriger la justesse");
+        session.setEdits (idx, vals, flats, true, allNotes ? "Corriger toute la piste" : "Corriger la justesse");
 }
 
 void SolfaEditor::resetSelection()
 {
     std::vector<int> idx (roll.getSelection().begin(), roll.getSelection().end());
     if (! idx.empty())
-        session.setShifts (idx, std::vector<float> (idx.size(), 0.0f), true, "Remettre d'origine");
+        session.setEdits (idx, std::vector<float> (idx.size(), 0.0f), std::vector<float> (idx.size(), 0.0f), true, "Remettre d'origine");
 }
 
 void SolfaEditor::nudgeSelection (float semis)

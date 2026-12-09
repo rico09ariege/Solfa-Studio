@@ -16,7 +16,9 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - **Analyse automatique** des notes (voix ou instrument monophonique)
 - **Piano-roll** avec noms de notes en français (Do3 = do du milieu du piano), courbe de la voix et vibrato visibles
 - **Glisser une note** : elle s'aimante au demi-ton ; **Alt + glisser** : réglage fin au cent près
+- **Tonalité automatique** : Solfa devine la gamme du morceau (ex. « Sol majeur ») et corrige vers les notes de la gamme ; tu peux aussi la choisir ou rester en chromatique
 - **Double-clic** : rend la note juste · **Corriger toute la piste** avec une force réglable (0–100 %)
+- **Garder la dérive naturelle** (0–100 %) : à 100 % la voix garde ses petites variations, plus bas la hauteur est lissée sur le centre de chaque note
 - Écoute **Avant / Après** (touche A) : les notes reviennent visuellement à leur place d'origine
 - **Clic sur une note** : tu l'entends, et en la glissant tu entends le son se transposer en direct
 - **Piano de référence** : clic sur le clavier à gauche pour entendre la note juste

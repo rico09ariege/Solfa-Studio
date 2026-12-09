@@ -37,14 +37,20 @@ public:
 
     /** Hauteur de décalage (demi-tons) à un instant donné, avec transitions douces. */
     static float shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
-                          int64_t sample, double sampleRate);
+                          int64_t sample, double sampleRate,
+                          const std::vector<PitchFrame>* frames = nullptr);
+
+    /** Hauteur lente (sans vibrato) d'une note à un instant : moyenne glissante sur ±75 ms. */
+    static float slowPitchAt (const Note& n, const std::vector<PitchFrame>& frames, int64_t sample, double sampleRate);
 
     /** Recalcule une zone : lit dans `source`, écrit dans `dest` (même taille). */
     static void renderRegion (const AudioData& source, const std::vector<Note>& notes,
-                              const RenderRegion& region, AudioData& dest);
+                              const RenderRegion& region, AudioData& dest,
+                              const std::vector<PitchFrame>* frames = nullptr);
 
     /** Rendu complet : dest = source + toutes les corrections. */
-    static void renderAll (const AudioData& source, const std::vector<Note>& notes, AudioData& dest);
+    static void renderAll (const AudioData& source, const std::vector<Note>& notes, AudioData& dest,
+                           const std::vector<PitchFrame>* frames = nullptr);
 };
 
 } // namespace solfa

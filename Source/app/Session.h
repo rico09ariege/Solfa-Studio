@@ -45,6 +45,10 @@ public:
     uint32_t getNotesVersion() const noexcept { return notesVersion.load(); }
 
     // ---- Édition (annulable) ---------------------------------------------
+    /** Modifie hauteur et lissage de dérive (newFlattens vide = lissage inchangé). */
+    void setEdits (const std::vector<int>& indices, const std::vector<float>& newShifts,
+                   const std::vector<float>& newFlattens, bool undoable = true,
+                   const juce::String& name = juce::String::fromUTF8 ("Corriger"));
     void setShifts (const std::vector<int>& indices, const std::vector<float>& newShifts,
                     bool undoable = true, const juce::String& name = juce::String::fromUTF8 ("Déplacer"));
     juce::UndoManager& getUndoManager() noexcept { return undo; }
@@ -98,6 +102,13 @@ public:
     static juce::File exportsFolder();
     std::atomic<double> hostBpm { 120.0 };
 
+    // ---- Tonalité ---------------------------------------------------------
+    std::atomic<int> keyTonic { -1 };       // -1 = chromatique
+    std::atomic<bool> keyMinor { false };
+    std::atomic<bool> keyAuto { true };     // suit la tonalité détectée
+    std::atomic<int> detectedTonic { -1 };
+    std::atomic<bool> detectedMinor { false };
+
     // ---- Sauvegarde dans le projet du DAW ---------------------------------
     juce::ValueTree toState() const;
     void restoreState (const juce::ValueTree& tree);
@@ -134,7 +145,8 @@ private:
     int hop = 256;
 
     // Éditions à réappliquer après un rechargement (sauvegarde du projet)
-    std::vector<std::pair<double, float>> pendingEdits; // (secondes, décalage)
+    struct PendingEdit { double t; float shift; float flatten; };
+    std::vector<PendingEdit> pendingEdits;
 
     class ShiftAction;
     struct Realtime;

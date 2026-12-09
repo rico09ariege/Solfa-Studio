@@ -5,6 +5,7 @@
 #include "PianoRoll.h"
 #include "PluginProcessor.h"
 #include "Theme.h"
+#include "Scale.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -12,7 +13,7 @@
 class IconButton : public juce::Button
 {
 public:
-    enum class Icon { play, pause, stop, loop, undo, redo, open, fit, record };
+    enum class Icon { play, pause, stop, loop, undo, redo, open, fit, record, help };
     IconButton (const juce::String& name, Icon i, bool primary = false);
     void setIcon (Icon i) { if (icon != i) { icon = i; repaint(); } }
     void paintButton (juce::Graphics&, bool over, bool down) override;
@@ -104,11 +105,16 @@ private:
     IconButton undoBtn { "Annuler (Ctrl+Z)", IconButton::Icon::undo };
     IconButton redoBtn { juce::String::fromUTF8 ("Rétablir (Ctrl+Y)"), IconButton::Icon::redo };
     IconButton fitBtn  { "Tout afficher (F)", IconButton::Icon::fit };
+    IconButton helpBtn { juce::String::fromUTF8 ("Gestes et raccourcis"), IconButton::Icon::help };
     juce::TextButton beforeBtn { "Avant" }, afterBtn { juce::String::fromUTF8 ("Après") };
     juce::TextButton exportBtn { "Exporter" };
     IconButton captureBtn { juce::String::fromUTF8 ("Capturer la piste du DAW (puis lance la lecture)"), IconButton::Icon::record };
 
-    juce::Slider amount;
+    juce::Slider amount, drift;
+    juce::ComboBox keyBox;
+    void refreshKeyBox();
+    void showHelp();
+    solfa::Key currentKey() const;
     juce::TextButton correctSelBtn { juce::String::fromUTF8 ("Corriger la sélection") };
     juce::TextButton correctAllBtn { "Corriger toute la piste" };
     juce::TextButton resetBtn { juce::String::fromUTF8 ("Remettre la sélection d'origine") };

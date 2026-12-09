@@ -3,6 +3,7 @@
 
 #include "NoteSegmenter.h"
 #include "PitchAnalyzer.h"
+#include "Scale.h"
 
 #include <signalsmith-stretch/signalsmith-stretch.h>
 
@@ -76,17 +77,18 @@ struct Session::Realtime
 class Session::ShiftAction : public juce::UndoableAction
 {
 public:
-    ShiftAction (Session& s, std::vector<int> idx, std::vector<float> before, std::vector<float> after)
-        : session (s), indices (std::move (idx)), oldShifts (std::move (before)), newShifts (std::move (after)) {}
+    ShiftAction (Session& s, std::vector<int> idx, std::vector<float> bs, std::vector<float> bf,
+                 std::vector<float> as, std::vector<float> af)
+        : session (s), indices (std::move (idx)), oldS (std::move (bs)), oldF (std::move (bf)), newS (std::move (as)), newF (std::move (af)) {}
 
-    bool perform() override { session.setShifts (indices, newShifts, false); return true; }
-    bool undo() override { session.setShifts (indices, oldShifts, false); return true; }
-    int getSizeInUnits() override { return (int) indices.size() * 8 + 16; }
+    bool perform() override { session.setEdits (indices, newS, newF, false); return true; }
+    bool undo() override { session.setEdits (indices, oldS, oldF, false); return true; }
+    int getSizeInUnits() override { return (int) indices.size() * 16 + 16; }
 
 private:
     Session& session;
     std::vector<int> indices;
-    std::vector<float> oldShifts, newShifts;
+    std::vector<float> oldS, oldF, newS, newF;
 };
 
 //==============================================================================
@@ -120,7 +122,7 @@ void Session::setProcessingSampleRate (double sr)
                 pendingEdits.clear();
             for (auto& n : notes)
                 if (n.isEdited())
-                    pendingEdits.push_back ({ (double) n.start / oldSr, n.shift });
+                    pendingEdits.push_back ({ (double) n.start / oldSr, n.shift, n.driftFlatten });
         }
         juce::String err;
         loadFile (f, err, true);
@@ -185,19 +187,32 @@ juce::String Session::getStatusText() const
 void Session::setShifts (const std::vector<int>& indices, const std::vector<float>& newShifts,
                          bool undoable, const juce::String& name)
 {
+    setEdits (indices, newShifts, {}, undoable, name);
+}
+
+void Session::setEdits (const std::vector<int>& indices, const std::vector<float>& newShifts,
+                        const std::vector<float>& newFlattens, bool undoable, const juce::String& name)
+{
     if (indices.size() != newShifts.size() || indices.empty())
         return;
+    const bool withFlatten = newFlattens.size() == indices.size();
 
     if (undoable)
     {
-        std::vector<float> before;
+        std::vector<float> bs, bf, af;
         {
             std::lock_guard<std::mutex> l (dataMutex);
-            for (int i : indices)
-                before.push_back (i >= 0 && i < (int) notes.size() ? notes[(size_t) i].shift : 0.0f);
+            for (size_t k = 0; k < indices.size(); ++k)
+            {
+                const int i = indices[k];
+                const bool okIdx = i >= 0 && i < (int) notes.size();
+                bs.push_back (okIdx ? notes[(size_t) i].shift : 0.0f);
+                bf.push_back (okIdx ? notes[(size_t) i].driftFlatten : 0.0f);
+                af.push_back (withFlatten ? newFlattens[k] : bf.back());
+            }
         }
         undo.beginNewTransaction (name);
-        undo.perform (new ShiftAction (*this, indices, before, newShifts));
+        undo.perform (new ShiftAction (*this, indices, bs, bf, newShifts, af));
         return;
     }
 
@@ -206,9 +221,11 @@ void Session::setShifts (const std::vector<int>& indices, const std::vector<floa
         for (size_t k = 0; k < indices.size(); ++k)
         {
             const int i = indices[k];
-            const float v = newShifts[k];
-            if (i >= 0 && i < (int) notes.size() && std::isfinite (v))
-                notes[(size_t) i].shift = juce::jlimit (-kMaxShift, kMaxShift, v);
+            if (i < 0 || i >= (int) notes.size()) continue;
+            if (std::isfinite (newShifts[k]))
+                notes[(size_t) i].shift = juce::jlimit (-kMaxShift, kMaxShift, newShifts[k]);
+            if (withFlatten && std::isfinite (newFlattens[k]))
+                notes[(size_t) i].driftFlatten = juce::jlimit (0.0f, 1.0f, newFlattens[k]);
         }
     }
     ++notesVersion;
@@ -314,15 +331,20 @@ void Session::doLoad (const juce::File& f)
         // Réapplique les éditions sauvegardées (projet DAW ou changement de fréquence)
         for (auto& e : pendingEdits)
         {
-            const auto target = (int64_t) (e.first * outSr);
+            const auto target = (int64_t) (e.t * outSr);
             for (auto& n : newNotes)
                 if (std::abs (n.start - target) < (int64_t) (0.03 * outSr))
                 {
-                    n.shift = juce::jlimit (-kMaxShift, kMaxShift, e.second);
+                    n.shift = juce::jlimit (-kMaxShift, kMaxShift, e.shift);
+                    n.driftFlatten = juce::jlimit (0.0f, 1.0f, e.flatten);
                     break;
                 }
         }
         pendingEdits.clear();
+        const auto k = detectKey (newNotes);
+        detectedTonic = k.tonic;
+        detectedMinor = k.minor;
+        if (keyAuto.load()) { keyTonic = k.tonic; keyMinor = k.minor; }
         frames = std::move (newFrames);
         notes = std::move (newNotes);
         hop = as.hopSamples;
@@ -348,16 +370,18 @@ void Session::doRender()
 {
     std::shared_ptr<AudioData> src;
     std::vector<Note> snapshot;
+    std::vector<PitchFrame> frameSnap;
     {
         std::lock_guard<std::mutex> l (dataMutex);
         src = original;
         snapshot = notes;
+        frameSnap = frames;
     }
     if (src == nullptr)
         return;
 
     auto out = std::make_shared<AudioData>();
-    Renderer::renderAll (*src, snapshot, *out);
+    Renderer::renderAll (*src, snapshot, *out, &frameSnap);
 
     std::shared_ptr<const AudioData> old;
     {
@@ -816,6 +840,9 @@ juce::ValueTree Session::toState() const
     t.setProperty ("file", currentFile.getFullPathName(), nullptr);
     t.setProperty ("contentStart", (double) contentStart.load() / sampleRate.load(), nullptr);
     t.setProperty ("fromCapture", fromCapture.load(), nullptr);
+    t.setProperty ("keyTonic", keyTonic.load(), nullptr);
+    t.setProperty ("keyMinor", keyMinor.load(), nullptr);
+    t.setProperty ("keyAuto", keyAuto.load(), nullptr);
     const double sr = sampleRate.load();
     for (auto& n : notes)
     {
@@ -823,6 +850,7 @@ juce::ValueTree Session::toState() const
         juce::ValueTree e ("EDIT");
         e.setProperty ("t", (double) n.start / sr, nullptr);
         e.setProperty ("shift", n.shift, nullptr);
+        e.setProperty ("flatten", n.driftFlatten, nullptr);
         t.appendChild (e, nullptr);
     }
     return t;
@@ -841,10 +869,14 @@ void Session::restoreState (const juce::ValueTree& t)
             if (! e.hasType ("EDIT") || pendingEdits.size() > 100000) continue;
             const double tt = (double) e.getProperty ("t", -1.0);
             const float sh = (float) (double) e.getProperty ("shift", 0.0);
-            if (std::isfinite (tt) && tt >= 0.0 && tt < kMaxSeconds && std::isfinite (sh))
-                pendingEdits.push_back ({ tt, juce::jlimit (-kMaxShift, kMaxShift, sh) });
+            const float fl = (float) (double) e.getProperty ("flatten", 0.0);
+            if (std::isfinite (tt) && tt >= 0.0 && tt < kMaxSeconds && std::isfinite (sh) && std::isfinite (fl))
+                pendingEdits.push_back ({ tt, juce::jlimit (-kMaxShift, kMaxShift, sh), juce::jlimit (0.0f, 1.0f, fl) });
         }
     }
+    keyAuto = (bool) t.getProperty ("keyAuto", true);
+    keyTonic = juce::jlimit (-1, 11, (int) t.getProperty ("keyTonic", -1));
+    keyMinor = (bool) t.getProperty ("keyMinor", false);
     const double cs = (double) t.getProperty ("contentStart", 0.0);
     contentStart = (std::isfinite (cs) && cs >= 0.0 && cs < kMaxSeconds) ? (int64_t) (cs * sampleRate.load()) : 0;
     fromCapture = (bool) t.getProperty ("fromCapture", false);

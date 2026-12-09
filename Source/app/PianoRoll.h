@@ -76,6 +76,7 @@ private:
     std::vector<float> appear;      // apparition 0 → 1 après l'analyse
     std::vector<float> selGlow;     // halo de sélection 0 → 1
     std::vector<float> hoverGlow;   // survol 0 → 1
+    std::vector<float> animFlatten; // lissage de dérive affiché
     float time = 0.0f;
 
     // Tête de lecture lissée

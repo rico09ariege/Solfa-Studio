@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "PianoRoll.h"
 #include "Theme.h"
+#include "Scale.h"
 
 #include <cmath>
 
@@ -87,6 +88,7 @@ void PianoRoll::refresh()
         appear.resize (N);
         selGlow.assign (N, 0.0f);
         hoverGlow.assign (N, 0.0f);
+        animFlatten.assign (N, 0.0f);
         for (size_t i = 0; i < N; ++i)
         {
             animPitch[i] = notes[i].editedPitch();
@@ -128,6 +130,8 @@ void PianoRoll::tick (float dt)
         const float tp = session.listenEdited.load() ? notes[i].editedPitch() : notes[i].pitchCenter;
         if (std::abs (tp - animPitch[i]) > 1.0e-3f) { animPitch[i] += (tp - animPitch[i]) * kp; moving = true; }
         else animPitch[i] = tp;
+        const float tf = session.listenEdited.load() ? notes[i].driftFlatten : 0.0f;
+        if (i < animFlatten.size() && std::abs (tf - animFlatten[i]) > 1.0e-3f) { animFlatten[i] += (tf - animFlatten[i]) * kp; moving = true; }
         if (appear[i] < 1.0f) { appear[i] = std::min (1.0f, appear[i] + dt / 0.32f); moving = true; }
         const float ts = selection.count ((int) i) ? 1.0f : 0.0f;
         if (std::abs (ts - selGlow[i]) > 1.0e-3f) { selGlow[i] += (ts - selGlow[i]) * kg; moving = true; }
@@ -338,10 +342,17 @@ void PianoRoll::paint (juce::Graphics& g)
     // ---- Lignes de hauteur -----------------------------------------------
     const int midiTop = (int) std::ceil (view.topMidi);
     const int midiBottom = (int) std::floor (yToPitch (area.getBottom()));
+    Key key; key.tonic = session.keyTonic.load(); key.minor = session.keyMinor.load();
     for (int m = midiTop; m >= midiBottom - 1; --m)
     {
         const float y = pitchToY ((float) m + 0.5f);
-        g.setColour (isBlackKey (m) ? laneBlack : laneWhite);
+        const bool dark = key.isChromatic() ? isBlackKey (m) : ! inScale (((m % 12) + 12) % 12, key);
+        g.setColour (dark ? laneBlack : laneWhite);
+        g.fillRect (area.getX(), y, area.getWidth(), sh);
+        if (! key.isChromatic() && ((m - key.tonic) % 12 + 12) % 12 == 0)
+            g.setColour (accent.withAlpha (0.035f)); // la tonique est légèrement teintée
+        else
+            g.setColour (juce::Colours::transparentBlack);
         g.fillRect (area.getX(), y, area.getWidth(), sh);
         const bool octave = ((m % 12) + 12) % 12 == 0;
         g.setColour (octave ? line.withAlpha (0.9f) : grid.withAlpha (0.8f));
@@ -441,7 +452,11 @@ void PianoRoll::paint (juce::Graphics& g)
             const auto& fr = frames[(size_t) f];
             if (! fr.voiced) { started = false; continue; }
             const float x = secondsToX ((double) fr.sample / sr);
-            const float y = pitchToY (fr.midi + offset);
+            float pm = fr.midi + offset;
+            const float fl = (size_t) i < animFlatten.size() ? animFlatten[(size_t) i] : 0.0f;
+            if (fl > 0.001f)
+                pm -= fl * (Renderer::slowPitchAt (n, frames, fr.sample, sr) - n.pitchCenter);
+            const float y = pitchToY (pm);
             if (! started) { curve.startNewSubPath (x, y); started = true; }
             else curve.lineTo (x, y);
         }
@@ -757,7 +772,8 @@ void PianoRoll::mouseDoubleClick (const juce::MouseEvent& e)
     {
         const auto& n = notes[(size_t) i];
         idx.push_back (i);
-        vals.push_back (std::round (n.editedPitch()) - n.pitchCenter); // juste au demi-ton
+        Key k; k.tonic = session.keyTonic.load(); k.minor = session.keyMinor.load();
+        vals.push_back ((float) nearestInScale (n.editedPitch(), k) - n.pitchCenter); // juste, dans la gamme
     }
     session.setShifts (idx, vals, true, "Corriger la justesse");
     if (onSelectionChanged) onSelectionChanged();

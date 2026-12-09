@@ -32,12 +32,13 @@ struct Note
 
     // Édition
     float shift = 0.0f;       // décalage appliqué, en demi-tons (décimal)
+    float driftFlatten = 0.0f; // 0 = dérive naturelle gardée … 1 = hauteur lissée sur le centre
 
     float editedPitch() const noexcept { return pitchCenter + shift; }
     int nearestSemitone() const noexcept { return (int) std::lround (pitchCenter); }
     /** Écart à la note juste la plus proche, en cents (avant édition). */
     float deviationCents() const noexcept { return (pitchCenter - (float) nearestSemitone()) * 100.0f; }
-    bool isEdited() const noexcept { return std::abs (shift) > 1.0e-4f; }
+    bool isEdited() const noexcept { return std::abs (shift) > 1.0e-4f || driftFlatten > 1.0e-3f; }
 };
 
 inline float hzToMidi (float hz) noexcept { return 69.0f + 12.0f * std::log2 (hz / 440.0f); }

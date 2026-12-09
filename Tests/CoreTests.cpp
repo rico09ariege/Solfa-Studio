@@ -5,6 +5,7 @@
 #include "NoteSegmenter.h"
 #include "PitchAnalyzer.h"
 #include "Renderer.h"
+#include "Scale.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,7 +25,7 @@ static void check (bool ok, const std::string& what)
         ++failures;
 }
 
-struct TrueNote { double start, dur; float midi; };
+struct TrueNote { double start, dur; float midi; float drift = 0.0f; bool vibrato = true; };
 
 static std::vector<float> synthVoice (const std::vector<TrueNote>& notes, double sr, double total)
 {
@@ -41,7 +42,8 @@ static std::vector<float> synthVoice (const std::vector<TrueNote>& notes, double
             const double t = (double) i / sr;
             double cents = 0.0;
             if (t < 0.06) cents -= 40.0 * (1.0 - t / 0.06);             // attaque par en dessous
-            if (t > 0.15) cents += 18.0 * std::sin (2 * pi * 5.5 * t);  // vibrato
+            if (t > 0.15 && n.vibrato) cents += 18.0 * std::sin (2 * pi * 5.5 * t);  // vibrato
+            cents += n.drift * (2.0 * t / n.dur - 1.0);                  // dérive lente
             const double f = midiToHz (n.midi) * std::pow (2.0, cents / 1200.0);
             phase += 2 * pi * f / sr;
             double env = std::min ({ 1.0, t / 0.02, (n.dur - t) / 0.03 });
@@ -176,6 +178,53 @@ int main()
     check (PitchAnalyzer::analyze (mono.data(), 1000, 1.0e9).empty(), "fréquence d'échantillonnage absurde refusée");
     std::vector<float> silence (48000, 0.0f);
     check (NoteSegmenter::segment (PitchAnalyzer::analyze (silence.data(), 48000, sr), sr, 256).empty(), "silence : aucune note");
+
+    // ---- 6. Tonalité ------------------------------------------------------
+    {
+        // Sol majeur : Sol La Si Do Ré Mi Fa# Sol Ré Si Sol
+        const float mel[] = { 55, 57, 59, 60, 62, 64, 66, 67, 62, 59, 55 };
+        std::vector<TrueNote> tn;
+        double t = 0.1;
+        for (float m : mel) { tn.push_back ({ t, 0.35, m }); t += 0.42; }
+        auto v = synthVoice (tn, sr, t + 0.3);
+        auto nn = NoteSegmenter::segment (PitchAnalyzer::analyze (v.data(), (int64_t) v.size(), sr, as), sr, as.hopSamples);
+        const auto key = detectKey (nn);
+        check (key.tonic == 7 && ! key.minor, "tonalité détectée : " + keyName (key) + " (attendu Sol majeur)");
+        const Key laMin { 9, true };
+        check (nearestInScale (65.4f, laMin) == 65, "La mineur : 65,4 → Fa (65)");
+        check (nearestInScale (66.2f, Key { 7, false }) == 66, "Sol majeur : 66,2 → Fa# (66)");
+        check (nearestInScale (61.2f, Key { 0, false }) == 60 || nearestInScale (61.2f, Key { 0, false }) == 62, "Do majeur : 61,2 → Do ou Ré (jamais Do#)");
+        check (inScale (8, laMin), "La mineur : la sensible Sol# est acceptée");
+    }
+
+    // ---- 7. Lissage de la dérive -----------------------------------------
+    {
+        std::vector<TrueNote> tn { { 0.1, 0.9, 62.0f, 30.0f, false } }; // Ré qui monte de -30 à +30 cents
+        auto v = synthVoice (tn, sr, 1.2);
+        auto fr = PitchAnalyzer::analyze (v.data(), (int64_t) v.size(), sr, as);
+        auto nn = NoteSegmenter::segment (fr, sr, as.hopSamples);
+        if (nn.size() == 1)
+        {
+            auto spread = [&] (const std::vector<PitchFrame>& f, const Note& n)
+            {
+                double s1 = 0, s2 = 0; int c = 0;
+                for (int i = n.firstFrame + 8; i <= n.lastFrame - 8; ++i)
+                    if (f[(size_t) i].voiced) { s1 += f[(size_t) i].midi; s2 += f[(size_t) i].midi * f[(size_t) i].midi; ++c; }
+                const double m = s1 / c;
+                return (float) std::sqrt (std::max (0.0, s2 / c - m * m)) * 100.0f;
+            };
+            const float before = spread (fr, nn[0]);
+            AudioData s1; s1.sampleRate = sr; s1.channels = { v };
+            nn[0].driftFlatten = 1.0f;
+            AudioData o;
+            Renderer::renderAll (s1, nn, o, &fr);
+            auto fr2 = PitchAnalyzer::analyze (o.channels[0].data(), o.length(), sr, as);
+            auto nn2 = NoteSegmenter::segment (fr2, sr, as.hopSamples);
+            const float after = nn2.size() == 1 ? spread (fr2, nn2[0]) : 999.0f;
+            check (after < before * 0.4f, "dérive lissée : écart " + std::to_string (before) + " → " + std::to_string (after) + " cents");
+        }
+        else check (false, "dérive : 1 note attendue");
+    }
 
     std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ECHOUENT", failures, failures > 1 ? "s" : "");
     return failures == 0 ? 0 : 1;

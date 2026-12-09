@@ -41,6 +41,10 @@ LookAndFeel::LookAndFeel()
     setColour (juce::TextButton::textColourOffId, text);
     setColour (juce::TextButton::textColourOnId, onAccent);
     setColour (juce::ComboBox::outlineColourId, line);
+    setColour (juce::ComboBox::backgroundColourId, panel2);
+    setColour (juce::ComboBox::textColourId, text);
+    setColour (juce::ComboBox::arrowColourId, muted);
+    setColour (juce::ComboBox::focusedOutlineColourId, accent2);
     setColour (juce::PopupMenu::backgroundColourId, panel);
     setColour (juce::PopupMenu::textColourId, text);
     setColour (juce::PopupMenu::highlightedBackgroundColourId, accent);

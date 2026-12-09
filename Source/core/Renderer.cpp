@@ -49,9 +49,34 @@ std::vector<RenderRegion> Renderer::findRegions (const std::vector<Note>& notes,
     return out;
 }
 
-float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
-                         int64_t t, double sr)
+float Renderer::slowPitchAt (const Note& n, const std::vector<PitchFrame>& frames, int64_t t, double sr)
 {
+    const auto win = (int64_t) (0.075 * sr);
+    double sum = 0.0;
+    int count = 0;
+    for (int f = n.firstFrame; f <= n.lastFrame && f < (int) frames.size(); ++f)
+    {
+        const auto& fr = frames[(size_t) f];
+        if (! fr.voiced || fr.sample < t - win) continue;
+        if (fr.sample > t + win) break;
+        sum += fr.midi;
+        ++count;
+    }
+    return count > 0 ? (float) (sum / count) : n.pitchCenter;
+}
+
+float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
+                         int64_t t, double sr, const std::vector<PitchFrame>* frames)
+{
+    // Décalage d'une note à l'instant t (avec lissage de la dérive si demandé)
+    auto noteShift = [&] (const Note& n, double at) -> float
+    {
+        float s = n.shift;
+        if (frames != nullptr && n.driftFlatten > 0.0f)
+            s -= n.driftFlatten * (slowPitchAt (n, *frames, (int64_t) at, sr) - n.pitchCenter);
+        return s;
+    };
+
     // Points de contrôle : 0 aux bords de la zone, palier sur chaque note
     struct P { double t; float v; };
     P prev { (double) r.start, 0.0f };
@@ -62,8 +87,8 @@ float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
         const auto& n = notes[(size_t) i];
         const double len = (double) (n.end - n.start);
         const double rr = std::min (ramp, len * 0.25);
-        const P a { (double) n.start + rr, n.shift };
-        const P b { (double) n.end - rr, n.shift };
+        const P a { (double) n.start + rr, noteShift (n, (double) n.start + rr) };
+        const P b { (double) n.end - rr, noteShift (n, (double) n.end - rr) };
 
         if ((double) t < a.t)
         {
@@ -72,7 +97,7 @@ float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
             return (float) (prev.v + (a.v - prev.v) * std::clamp (k, 0.0, 1.0));
         }
         if ((double) t <= b.t)
-            return n.shift;
+            return noteShift (n, (double) t);
         prev = b;
     }
 
@@ -82,7 +107,7 @@ float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
 }
 
 void Renderer::renderRegion (const AudioData& src, const std::vector<Note>& notes,
-                             const RenderRegion& r, AudioData& dst)
+                             const RenderRegion& r, AudioData& dst, const std::vector<PitchFrame>* frames)
 {
     const int C = src.numChannels();
     const int64_t total = src.length();
@@ -137,7 +162,7 @@ void Renderer::renderRegion (const AudioData& src, const std::vector<Note>& note
     for (int64_t t = 0; t < S; t += B)
     {
         const int n = (int) std::min<int64_t> (B, S - t);
-        st.setTransposeSemitones (shiftAt (notes, r, r.start + t + n / 2, sr));
+        st.setTransposeSemitones (shiftAt (notes, r, r.start + t + n / 2, sr, frames));
         for (int c = 0; c < C; ++c)
             for (int i = 0; i < n; ++i)
                 inBuf[(size_t) c][(size_t) i] = read (c, pos + i);
@@ -182,11 +207,12 @@ void Renderer::renderRegion (const AudioData& src, const std::vector<Note>& note
     }
 }
 
-void Renderer::renderAll (const AudioData& src, const std::vector<Note>& notes, AudioData& dst)
+void Renderer::renderAll (const AudioData& src, const std::vector<Note>& notes, AudioData& dst,
+                          const std::vector<PitchFrame>* frames)
 {
     dst = src;
     for (const auto& r : findRegions (notes, src.sampleRate, src.length()))
-        renderRegion (src, notes, r, dst);
+        renderRegion (src, notes, r, dst, frames);
 }
 
 } // namespace solfa
