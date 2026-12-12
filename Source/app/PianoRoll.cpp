@@ -178,8 +178,18 @@ void PianoRoll::fitAll (bool animate)
     const double sr = session.getSampleRate();
     const double dur = std::max (1.0, (double) session.getLength() / sr);
     View v;
-    v.pxPerSec = (double) std::max (100.0f, area.getWidth()) / (dur * 1.02);
-    v.start = 0.0;
+    // On cadre sur les notes (et non sur tout le projet) : une petite capture remplit l'écran
+    double a = 0.0, b = dur;
+    if (! notes.empty())
+    {
+        a = (double) notes.front().start / sr;
+        b = (double) notes.back().end / sr;
+        const double pad = std::max (0.15, (b - a) * 0.04);
+        a = std::max (0.0, a - pad);
+        b = std::min (dur, b + pad);
+    }
+    v.pxPerSec = (double) std::max (100.0f, area.getWidth()) / std::max (0.5, b - a);
+    v.start = a;
 
     float lo = 127.0f, hi = 0.0f;
     for (auto& n : notes) { lo = std::min (lo, n.editedPitch()); hi = std::max (hi, n.editedPitch()); }
@@ -229,8 +239,18 @@ void PianoRoll::zoomToRange()
     const double sr = session.getSampleRate();
     const double a = (double) session.rangeStart.load() / sr, b = (double) session.rangeEnd.load() / sr;
     View v = target;
-    v.pxPerSec = (double) gridArea().getWidth() / ((b - a) * 1.08);
-    v.start = a - (b - a) * 0.04;
+    v.pxPerSec = (double) gridArea().getWidth() / ((b - a) * 1.06);
+    v.start = a - (b - a) * 0.03;
+    // et la hauteur s'ajuste aux notes de la zone
+    float lo = 127.0f, hi = 0.0f;
+    for (auto& n : notes)
+        if ((double) n.end / sr > a && (double) n.start / sr < b) { lo = std::min (lo, n.editedPitch()); hi = std::max (hi, n.editedPitch()); }
+    if (hi >= lo)
+    {
+        const float span = std::max (8.0f, hi - lo + 4.0f);
+        v.semitoneH = juce::jlimit (8.0f, 40.0f, gridArea().getHeight() / span);
+        v.topMidi = (hi + lo) * 0.5f + gridArea().getHeight() / v.semitoneH * 0.5f;
+    }
     setTarget (v, false);
 }
 
@@ -746,6 +766,8 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
 void PianoRoll::mouseUp (const juce::MouseEvent& e)
 {
     const double sr = session.getSampleRate();
+    if (drag == Drag::ruler && rulerMoved)
+        zoomToRange(); // la zone sélectionnée remplit l'écran
     if (drag == Drag::ruler && ! rulerMoved)
     {
         // simple clic sur la règle : on place la lecture
