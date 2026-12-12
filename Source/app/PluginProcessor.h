@@ -14,7 +14,7 @@ class SolfaProcessor : public juce::AudioProcessor
 {
 public:
     SolfaProcessor();
-    ~SolfaProcessor() override = default;
+    ~SolfaProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -46,6 +46,10 @@ public:
 
     /** Vrai quand le DAW a branché Solfa en extension ARA (lecture directe de l'objet audio). */
     bool isUsingAra() const noexcept;
+    /** ARA : cette instance joue l'audio des régions (rôle « playback renderer »). */
+    bool isAraPlayback() const noexcept;
+    /** ARA : cette instance porte l'interface (rôle éditeur) — ses retouches font foi. */
+    bool isAraEditor() const noexcept;
     /** Texte court qui explique l'état ARA (pour le pied de page). */
     juce::String araStatus() const;
 
@@ -54,6 +58,9 @@ public:
 
 private:
     void timerCallback() override { syncAra(); }
+   #if JucePlugin_Enable_ARA
+    SolfaDocumentController* araDoc() const noexcept;
+   #endif
     static BusesProperties makeBuses();
     solfa::Session session;
     bool hostWasPlaying = false;

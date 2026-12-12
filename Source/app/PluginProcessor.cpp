@@ -16,8 +16,34 @@ SolfaProcessor::SolfaProcessor() : AudioProcessor (makeBuses())
 {
     // Dans un DAW, Solfa est prêt à capturer la piste dès son insertion
     if (juce::PluginHostType::getPluginLoadedAs() != wrapperType_Standalone)
+    {
         session.armCapture (true);
+       #if JucePlugin_Enable_ARA
+        startTimer (400); // repère le branchement ARA et suit les changements d'objet
+       #endif
+    }
 }
+
+SolfaProcessor::~SolfaProcessor()
+{
+    stopTimer();
+   #if JucePlugin_Enable_ARA
+    // Encore branché ici : on retire notre session avant qu'elle disparaisse
+    if (auto* d = araDoc())
+        d->removeMaster (&session);
+   #endif
+}
+
+#if JucePlugin_Enable_ARA
+SolfaDocumentController* SolfaProcessor::araDoc() const noexcept
+{
+    if (! isBoundToARA()) return nullptr;
+    if (auto* r = getPlaybackRenderer()) return SolfaDocumentController::from (r->getDocumentController());
+    if (auto* r = getEditorRenderer())   return SolfaDocumentController::from (r->getDocumentController());
+    if (auto* v = getEditorView())       return SolfaDocumentController::from (v->getDocumentController());
+    return nullptr;
+}
+#endif
 
 bool SolfaProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -37,7 +63,6 @@ void SolfaProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
         session.armCapture (false); // en ARA, pas besoin de capture
         syncAra();
-        startTimer (400); // suit les changements d'objet dans le DAW
     }
    #endif
 }
@@ -61,7 +86,25 @@ double SolfaProcessor::getTailLengthSeconds() const
 bool SolfaProcessor::isUsingAra() const noexcept
 {
    #if JucePlugin_Enable_ARA
+    return isBoundToARA();
+   #else
+    return false;
+   #endif
+}
+
+bool SolfaProcessor::isAraPlayback() const noexcept
+{
+   #if JucePlugin_Enable_ARA
     return isBoundToARA() && isPlaybackRenderer();
+   #else
+    return false;
+   #endif
+}
+
+bool SolfaProcessor::isAraEditor() const noexcept
+{
+   #if JucePlugin_Enable_ARA
+    return isBoundToARA() && (isEditorRenderer() || isEditorView());
    #else
     return false;
    #endif
@@ -71,7 +114,6 @@ juce::String SolfaProcessor::araStatus() const
 {
    #if JucePlugin_Enable_ARA
     if (isUsingAra())           return {};
-    if (isBoundToARA())         return juce::String::fromUTF8 ("ARA branché sans lecture");
     if (solfaAraFactoryRequests() > 0) return juce::String::fromUTF8 ("ARA vu par le DAW, non branché");
     return juce::String::fromUTF8 ("ARA non proposé par le DAW");
    #else
@@ -82,30 +124,60 @@ juce::String SolfaProcessor::araStatus() const
 void SolfaProcessor::syncAra()
 {
    #if JucePlugin_Enable_ARA
-    if (! juce::MessageManager::existsAndIsCurrentThread() || ! isUsingAra())
+    if (! juce::MessageManager::existsAndIsCurrentThread() || ! isBoundToARA())
         return;
-    auto* renderer = getPlaybackRenderer<SolfaPlaybackRenderer>();
-    if (renderer == nullptr)
-        return;
-    // Le premier objet audio branché sur Solfa (Solfa travaille sur une voix à la fois)
-    for (auto* region : renderer->getPlaybackRegions())
+    session.armCapture (false);
+    auto* doc = araDoc();
+
+    // Les régions qui concernent cette instance, de la plus précise à la plus large
+    std::vector<juce::ARAPlaybackRegion*> regions;
+    auto addRegion = [&regions] (ARA::PlugIn::PlaybackRegion* r) { if (r != nullptr) regions.push_back (static_cast<juce::ARAPlaybackRegion*> (r)); };
+    if (auto* er = getEditorRenderer())
+    {
+        for (auto* seq : er->getRegionSequences())
+            for (auto* r : seq->getPlaybackRegions()) addRegion (r);
+        for (auto* r : er->getPlaybackRegions()) addRegion (r);
+    }
+    if (auto* pr = getPlaybackRenderer())
+        for (auto* r : pr->getPlaybackRegions()) addRegion (r);
+    if (regions.empty() && doc != nullptr)
+        if (auto* d = doc->getDocumentController()->getDocument())
+            for (auto* seq : d->getRegionSequences())
+                for (auto* r : seq->getPlaybackRegions()) addRegion (r);
+
+    const bool editor = isAraEditor();
+    for (auto* region : regions)
     {
         auto* source = region->getAudioModification()->getAudioSource();
         if (source == nullptr || ! source->isSampleAccessEnabled())
             continue;
         const auto id = reinterpret_cast<uintptr_t> (source);
+
+        // Instance de lecture seule : si l'instance « interface » a déjà cet objet, inutile
+        // de l'analyser une deuxième fois, on jouera depuis elle.
+        if (! editor && doc != nullptr && doc->hasMaster (id) && session.getAraSourceId() != id)
+            return;
+
         // Début de la source sur la timeline : les fichiers glissés vers le DAW tombent pile
         const double sr = getSampleRate() > 0.0 ? getSampleRate() : session.getSampleRate();
         const double t0 = region->getStartInPlaybackTime() - region->getStartInAudioModificationTime();
         if (std::isfinite (t0) && sr > 0.0)
             session.setContentStart ((int64_t) std::llround (t0 * sr));
-        if (id == session.getAraSourceId())
-            return;
-        juce::String name = juce::String::fromUTF8 (source->getName() != nullptr ? source->getName() : "");
-        if (name.isEmpty()) name = juce::String::fromUTF8 ("Objet du DAW");
-        const auto keepStart = session.getContentStart();
-        session.loadFromReader (std::make_unique<juce::ARAAudioSourceReader> (source), name, id);
-        session.setContentStart (keepStart);
+
+       #if SOLFA_DEV_HOOKS
+        std::fprintf (stderr, "[solfa] syncAra editor=%d playback=%d master=%d load=%d\n", (int) editor, (int) isAraPlayback(),
+                      doc != nullptr && doc->hasMaster (id) ? 1 : 0, id != session.getAraSourceId() ? 1 : 0);
+       #endif
+        if (id != session.getAraSourceId())
+        {
+            juce::String name = juce::String::fromUTF8 (source->getName() != nullptr ? source->getName() : "");
+            if (name.isEmpty()) name = juce::String::fromUTF8 ("Objet du DAW");
+            const auto keepStart = session.getContentStart();
+            session.loadFromReader (std::make_unique<juce::ARAAudioSourceReader> (source), name, id);
+            session.setContentStart (keepStart);
+        }
+        if (editor && doc != nullptr)
+            doc->setMaster (id, &session);
         return;
     }
    #endif
@@ -129,25 +201,23 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     // ---- Extension ARA : Solfa joue lui-même l'objet audio du DAW -----------
     if (isUsingAra())
     {
+        juce::AudioPlayHead::PositionInfo info;
+        if (auto* ph = getPlayHead())
+            if (auto p = ph->getPosition())
+                info = *p;
+        if (auto bpm = info.getBpm())
+            session.hostBpm = *bpm;
+        if (info.getIsPlaying())
+            session.playing = false;
+
         if (auto* renderer = getPlaybackRenderer<SolfaPlaybackRenderer>())
-        {
-            juce::AudioPlayHead::PositionInfo info;
-            if (auto* ph = getPlayHead())
-                if (auto p = ph->getPosition())
-                    info = *p;
-            if (auto bpm = info.getBpm())
-                session.hostBpm = *bpm;
-            if (info.getIsPlaying())
-                session.playing = false;
             renderer->render (buffer, session, info);
-            // DAW à l'arrêt : le bouton Lecture de Solfa reste utilisable
-            if (! info.getIsPlaying() && session.playing.load() && session.getState() == solfa::Session::State::ready)
-                session.renderPlayback (buffer, n);
-        }
-        else
-        {
-            buffer.clear();
-        }
+        // Sinon (instance « interface » seule, comme dans REAPER) : l'audio qui arrive a
+        // déjà été rendu par les instances de lecture, il passe tel quel.
+
+        // DAW à l'arrêt : le bouton Lecture de Solfa reste utilisable
+        if (! info.getIsPlaying() && session.playing.load() && session.getState() == solfa::Session::State::ready)
+            session.renderPlayback (buffer, n);
         session.renderExtras (buffer, n);
         return;
     }
