@@ -479,9 +479,8 @@ void PianoRoll::paint (juce::Graphics& g)
             if (! fr.voiced) { started = false; continue; }
             const float x = secondsToX ((double) fr.sample / sr);
             float pm = fr.midi + offset;
-            const float fl = (size_t) i < animFlatten.size() ? animFlatten[(size_t) i] : 0.0f;
-            if (fl > 0.001f)
-                pm -= fl * (Renderer::slowPitchAt (n, frames, fr.sample, sr) - n.pitchCenter);
+            if (session.listenEdited.load())
+                pm += Renderer::expressionOffset (notes, i, frames, fr.sample, sr); // dérive, vibrato, transition
             const float y = pitchToY (pm);
             if (! started) { curve.startNewSubPath (x, y); started = true; }
             else curve.lineTo (x, y);

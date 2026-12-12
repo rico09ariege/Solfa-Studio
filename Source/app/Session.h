@@ -10,6 +10,7 @@
 #include "Renderer.h"
 
 #include <array>
+#include <limits>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -45,6 +46,18 @@ public:
     uint32_t getNotesVersion() const noexcept { return notesVersion.load(); }
 
     // ---- Édition (annulable) ---------------------------------------------
+    /** Valeurs d'édition d'une note ; NaN = inchangé. */
+    struct EditValues
+    {
+        float shift = std::numeric_limits<float>::quiet_NaN();
+        float flatten = std::numeric_limits<float>::quiet_NaN();
+        float vibrato = std::numeric_limits<float>::quiet_NaN();
+        float transition = std::numeric_limits<float>::quiet_NaN();
+    };
+    /** Applique des éditions. `newTransaction` = false : s'ajoute à la dernière annulation (glisser un curseur). */
+    void applyEdits (const std::vector<int>& indices, const std::vector<EditValues>& values,
+                     bool undoable, const juce::String& name, bool newTransaction = true);
+
     /** Modifie hauteur et lissage de dérive (newFlattens vide = lissage inchangé). */
     void setEdits (const std::vector<int>& indices, const std::vector<float>& newShifts,
                    const std::vector<float>& newFlattens, bool undoable = true,
@@ -160,7 +173,7 @@ private:
     int hop = 256;
 
     // Éditions à réappliquer après un rechargement (sauvegarde du projet)
-    struct PendingEdit { double t; float shift; float flatten; };
+    struct PendingEdit { double t; float shift; float flatten; float vibrato; float transition; };
     std::vector<PendingEdit> pendingEdits;
 
     class ShiftAction;

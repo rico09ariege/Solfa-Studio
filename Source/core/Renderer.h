@@ -41,6 +41,14 @@ public:
                           int64_t sample, double sampleRate,
                           const std::vector<PitchFrame>* frames = nullptr);
 
+    /** Hauteur mesurée (trame voisée la plus proche) d'une note à un instant. */
+    static float rawPitchAt (const Note& n, const std::vector<PitchFrame>& frames, int64_t sample);
+
+    /** Correction expressive (demi-tons, hors décalage principal) de la note `index` à l'instant t :
+        lissage de la dérive, vibrato, transition. Sert au rendu ET à l'affichage de la courbe. */
+    static float expressionOffset (const std::vector<Note>& notes, int index,
+                                   const std::vector<PitchFrame>& frames, int64_t sample, double sampleRate);
+
     /** Hauteur lente (sans vibrato) d'une note à un instant : moyenne glissante sur ±75 ms. */
     static float slowPitchAt (const Note& n, const std::vector<PitchFrame>& frames, int64_t sample, double sampleRate);
 

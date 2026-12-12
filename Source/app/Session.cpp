@@ -78,18 +78,17 @@ struct Session::Realtime
 class Session::ShiftAction : public juce::UndoableAction
 {
 public:
-    ShiftAction (Session& s, std::vector<int> idx, std::vector<float> bs, std::vector<float> bf,
-                 std::vector<float> as, std::vector<float> af)
-        : session (s), indices (std::move (idx)), oldS (std::move (bs)), oldF (std::move (bf)), newS (std::move (as)), newF (std::move (af)) {}
+    ShiftAction (Session& s, std::vector<int> idx, std::vector<EditValues> before, std::vector<EditValues> after)
+        : session (s), indices (std::move (idx)), oldV (std::move (before)), newV (std::move (after)) {}
 
-    bool perform() override { session.setEdits (indices, newS, newF, false); return true; }
-    bool undo() override { session.setEdits (indices, oldS, oldF, false); return true; }
-    int getSizeInUnits() override { return (int) indices.size() * 16 + 16; }
+    bool perform() override { session.applyEdits (indices, newV, false, {}); return true; }
+    bool undo() override { session.applyEdits (indices, oldV, false, {}); return true; }
+    int getSizeInUnits() override { return (int) indices.size() * 32 + 16; }
 
 private:
     Session& session;
     std::vector<int> indices;
-    std::vector<float> oldS, oldF, newS, newF;
+    std::vector<EditValues> oldV, newV;
 };
 
 //==============================================================================
@@ -123,7 +122,7 @@ void Session::setProcessingSampleRate (double sr)
                 pendingEdits.clear();
             for (auto& n : notes)
                 if (n.isEdited())
-                    pendingEdits.push_back ({ (double) n.start / oldSr, n.shift, n.driftFlatten });
+                    pendingEdits.push_back ({ (double) n.start / oldSr, n.shift, n.driftFlatten, n.vibrato, n.transition });
         }
         juce::String err;
         loadFile (f, err, true);
@@ -196,24 +195,37 @@ void Session::setEdits (const std::vector<int>& indices, const std::vector<float
 {
     if (indices.size() != newShifts.size() || indices.empty())
         return;
-    const bool withFlatten = newFlattens.size() == indices.size();
+    std::vector<EditValues> v (indices.size());
+    for (size_t k = 0; k < indices.size(); ++k)
+    {
+        v[k].shift = newShifts[k];
+        if (newFlattens.size() == indices.size()) v[k].flatten = newFlattens[k];
+    }
+    applyEdits (indices, v, undoable, name);
+}
+
+void Session::applyEdits (const std::vector<int>& indices, const std::vector<EditValues>& values,
+                          bool undoable, const juce::String& name, bool newTransaction)
+{
+    if (indices.size() != values.size() || indices.empty())
+        return;
 
     if (undoable)
     {
-        std::vector<float> bs, bf, af;
+        std::vector<EditValues> before (indices.size());
         {
             std::lock_guard<std::mutex> l (dataMutex);
             for (size_t k = 0; k < indices.size(); ++k)
             {
                 const int i = indices[k];
-                const bool okIdx = i >= 0 && i < (int) notes.size();
-                bs.push_back (okIdx ? notes[(size_t) i].shift : 0.0f);
-                bf.push_back (okIdx ? notes[(size_t) i].driftFlatten : 0.0f);
-                af.push_back (withFlatten ? newFlattens[k] : bf.back());
+                if (i < 0 || i >= (int) notes.size()) continue;
+                const auto& n = notes[(size_t) i];
+                before[k] = { n.shift, n.driftFlatten, n.vibrato, n.transition };
             }
         }
-        undo.beginNewTransaction (name);
-        undo.perform (new ShiftAction (*this, indices, bs, bf, newShifts, af));
+        if (newTransaction || ! undo.canUndo())
+            undo.beginNewTransaction (name);
+        undo.perform (new ShiftAction (*this, indices, before, values));
         return;
     }
 
@@ -223,10 +235,12 @@ void Session::setEdits (const std::vector<int>& indices, const std::vector<float
         {
             const int i = indices[k];
             if (i < 0 || i >= (int) notes.size()) continue;
-            if (std::isfinite (newShifts[k]))
-                notes[(size_t) i].shift = juce::jlimit (-kMaxShift, kMaxShift, newShifts[k]);
-            if (withFlatten && std::isfinite (newFlattens[k]))
-                notes[(size_t) i].driftFlatten = juce::jlimit (0.0f, 1.0f, newFlattens[k]);
+            auto& n = notes[(size_t) i];
+            const auto& v = values[k];
+            if (std::isfinite (v.shift))      n.shift = juce::jlimit (-kMaxShift, kMaxShift, v.shift);
+            if (std::isfinite (v.flatten))    n.driftFlatten = juce::jlimit (0.0f, 1.0f, v.flatten);
+            if (std::isfinite (v.vibrato))    n.vibrato = juce::jlimit (0.0f, 2.0f, v.vibrato);
+            if (std::isfinite (v.transition)) n.transition = juce::jlimit (0.0f, 1.0f, v.transition);
         }
     }
     ++notesVersion;
@@ -338,6 +352,8 @@ void Session::doLoad (const juce::File& f)
                 {
                     n.shift = juce::jlimit (-kMaxShift, kMaxShift, e.shift);
                     n.driftFlatten = juce::jlimit (0.0f, 1.0f, e.flatten);
+                    n.vibrato = juce::jlimit (0.0f, 2.0f, e.vibrato);
+                    n.transition = juce::jlimit (0.0f, 1.0f, e.transition);
                     break;
                 }
         }
@@ -914,6 +930,8 @@ juce::ValueTree Session::toState() const
         e.setProperty ("t", (double) n.start / sr, nullptr);
         e.setProperty ("shift", n.shift, nullptr);
         e.setProperty ("flatten", n.driftFlatten, nullptr);
+        e.setProperty ("vibrato", n.vibrato, nullptr);
+        e.setProperty ("transition", n.transition, nullptr);
         t.appendChild (e, nullptr);
     }
     return t;
@@ -933,8 +951,12 @@ void Session::restoreState (const juce::ValueTree& t)
             const double tt = (double) e.getProperty ("t", -1.0);
             const float sh = (float) (double) e.getProperty ("shift", 0.0);
             const float fl = (float) (double) e.getProperty ("flatten", 0.0);
-            if (std::isfinite (tt) && tt >= 0.0 && tt < kMaxSeconds && std::isfinite (sh) && std::isfinite (fl))
-                pendingEdits.push_back ({ tt, juce::jlimit (-kMaxShift, kMaxShift, sh), juce::jlimit (0.0f, 1.0f, fl) });
+            const float vb = (float) (double) e.getProperty ("vibrato", 1.0);
+            const float tr = (float) (double) e.getProperty ("transition", 0.5);
+            if (std::isfinite (tt) && tt >= 0.0 && tt < kMaxSeconds && std::isfinite (sh) && std::isfinite (fl)
+                && std::isfinite (vb) && std::isfinite (tr))
+                pendingEdits.push_back ({ tt, juce::jlimit (-kMaxShift, kMaxShift, sh), juce::jlimit (0.0f, 1.0f, fl),
+                                          juce::jlimit (0.0f, 2.0f, vb), juce::jlimit (0.0f, 1.0f, tr) });
         }
     }
     keyAuto = (bool) t.getProperty ("keyAuto", true);

@@ -411,13 +411,41 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         };
     }
 
-    for (auto* b : { &tabTune, &tabChoir })
+    for (auto* b : { &tabTune, &tabExpr, &tabChoir })
     {
         addAndMakeVisible (b);
         b->setWantsKeyboardFocus (false);
     }
-    tabTune.onClick = [this] { showTab (false); };
-    tabChoir.onClick = [this] { showTab (true); };
+    tabTune.onClick = [this] { showTab (0); };
+    tabExpr.onClick = [this] { showTab (1); };
+    tabChoir.onClick = [this] { showTab (2); };
+
+    for (auto* sl : { &vibSlider, &transSlider })
+    {
+        sl->setSliderStyle (juce::Slider::LinearHorizontal);
+        sl->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        sl->onDragStart = [this] { sliderNewTx = true; };
+        addChildComponent (sl);
+    }
+    vibSlider.setRange (0.0, 200.0, 1.0);
+    vibSlider.setValue (100.0, juce::dontSendNotification);
+    vibSlider.setDoubleClickReturnValue (true, 100.0);
+    vibSlider.setTooltip (juce::String::fromUTF8 ("0 % : vibrato effacé · 100 % : d'origine · 200 % : accentué (double-clic : 100 %)"));
+    vibSlider.onValueChange = [this] { applyExpression (true); };
+    transSlider.setRange (0.0, 100.0, 1.0);
+    transSlider.setValue (50.0, juce::dontSendNotification);
+    transSlider.setDoubleClickReturnValue (true, 50.0);
+    transSlider.setTooltip (juce::String::fromUTF8 ("À gauche : attaque franche · milieu : naturelle · à droite : glissé depuis la note précédente"));
+    transSlider.onValueChange = [this] { applyExpression (false); };
+    addChildComponent (exprResetBtn);
+    exprResetBtn.setWantsKeyboardFocus (false);
+    exprResetBtn.onClick = [this]
+    {
+        std::vector<int> idx (roll.getSelection().begin(), roll.getSelection().end());
+        if (idx.empty()) return;
+        Session::EditValues v; v.vibrato = 1.0f; v.transition = 0.5f;
+        session.applyEdits (idx, std::vector<Session::EditValues> (idx.size(), v), true, juce::String::fromUTF8 ("Expression d'origine"));
+    };
     for (int k = 0; k < 4; ++k)
     {
         addChildComponent (choirChip[k]);
@@ -441,7 +469,7 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     choirListenBtn.setWantsKeyboardFocus (false);
     choirListenBtn.setToggleState (session.choirListen.load(), juce::dontSendNotification);
     choirListenBtn.onClick = [this] { session.choirListen = ! session.choirListen.load(); choirListenBtn.setToggleState (session.choirListen.load(), juce::dontSendNotification); };
-    showTab (false);
+    showTab (0);
 
     for (auto* c : { &audioCard, &midiCard, &choirCard })
     {
@@ -540,7 +568,9 @@ void SolfaEditor::resized()
     auto ins = inspectorArea.reduced (20, 18);
     ins.removeFromTop (102);  // note sélectionnée (dessinée)
     auto tabs = ins.removeFromTop (32);
-    tabTune.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2));
+    const int tw = tabs.getWidth() / 3;
+    tabTune.setBounds (tabs.removeFromLeft (tw));
+    tabExpr.setBounds (tabs.removeFromLeft (tw));
     tabChoir.setBounds (tabs);
     ins.removeFromTop (12);
 
@@ -567,6 +597,15 @@ void SolfaEditor::resized()
     resetBtn.setBounds (row);
     t.removeFromTop (8);
     correctAllBtn.setBounds (t.removeFromTop (40));
+
+    // Onglet Expression
+    auto e = ins;
+    e.removeFromTop (20);
+    vibSlider.setBounds (e.removeFromTop (20));
+    e.removeFromTop (14 + 20);
+    transSlider.setBounds (e.removeFromTop (20));
+    e.removeFromTop (34);
+    exprResetBtn.setBounds (e.removeFromTop (34));
 
     // Onglet Chœur
     auto c = ins;
@@ -664,7 +703,26 @@ void SolfaEditor::paint (juce::Graphics& g)
         g.setFont (mono (12.0f));
         g.drawText (right, lab, juce::Justification::centredRight);
     };
-    if (! choirTab)
+    if (tab == 1)
+    {
+        const bool sel = ! roll.getSelection().empty();
+        label (vibSlider, "Vibrato", juce::String ((int) vibSlider.getValue()) + " %");
+        const int tv = (int) transSlider.getValue();
+        label (transSlider, "Transition", tv < 45 ? juce::String ("franche") : (tv > 55 ? juce::String::fromUTF8 ("glissée") : juce::String ("naturelle")));
+        g.setColour (muted);
+        g.setFont (sans (10.5f));
+        auto tb = transSlider.getBounds().toFloat().translated (0.0f, 20.0f).withHeight (14.0f);
+        g.drawText ("franche", tb, juce::Justification::centredLeft);
+        g.drawText ("naturelle", tb, juce::Justification::centred);
+        g.drawText (juce::String::fromUTF8 ("glissée"), tb, juce::Justification::centredRight);
+        auto info = juce::Rectangle<float> ((float) exprResetBtn.getX(), (float) exprResetBtn.getBottom() + 10.0f,
+                                            (float) exprResetBtn.getWidth(), 34.0f);
+        g.setFont (sans (12.0f));
+        g.drawFittedText (sel ? juce::String::fromUTF8 ("S'applique aux notes sélectionnées.\nLa courbe cyan montre le résultat.")
+                              : juce::String::fromUTF8 ("Sélectionne des notes (Ctrl + A : toutes)\npour régler leur expression."),
+                          info.toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
+    }
+    else if (! choirTab)
     {
         label (keyBox, juce::String::fromUTF8 ("Tonalité"), {});
         label (amount, "Force de correction", juce::String ((int) amount.getValue()) + " %");
@@ -781,10 +839,10 @@ void SolfaEditor::timerCallback()
         done = true;
         session.setShifts ({ 1 }, { 1.0f });
         roll.fitAll();
-        roll.selectOnly (1);
-        session.setChoirMask (1 | 2);
-        for (int k = 0; k < 4; ++k) choirChip[k].setToggleState ((session.getChoirMask() >> k) & 1, juce::dontSendNotification);
-        showTab (true);
+        Session::EditValues v; v.vibrato = 0.0f; v.transition = 1.0f;
+        session.applyEdits ({ 4 }, { v }, false, {});
+        roll.selectOnly (4);
+        showTab (1);
         session.rangeStart = (int64_t) (0.75 * session.getSampleRate());
         session.rangeEnd = (int64_t) (3.6 * session.getSampleRate());
     }
@@ -795,6 +853,18 @@ void SolfaEditor::updateInspector()
 {
     const auto notes = session.getNotes();
     const auto& sel = roll.getSelection();
+    {
+        float vb = 0.0f, tr = 0.0f; int c = 0;
+        for (int i : sel) if (i < (int) notes.size()) { vb += notes[(size_t) i].vibrato; tr += notes[(size_t) i].transition; ++c; }
+        if (! vibSlider.isMouseButtonDown() && ! transSlider.isMouseButtonDown())
+        {
+            vibSlider.setValue (c > 0 ? vb / (float) c * 100.0 : 100.0, juce::dontSendNotification);
+            transSlider.setValue (c > 0 ? tr / (float) c * 100.0 : 50.0, juce::dontSendNotification);
+        }
+        vibSlider.setEnabled (c > 0);
+        transSlider.setEnabled (c > 0);
+        exprResetBtn.setEnabled (c > 0);
+    }
     correctSelBtn.setEnabled (! sel.empty());
     resetBtn.setEnabled (! sel.empty());
     if (sel.empty() || notes.empty())
@@ -817,7 +887,8 @@ void SolfaEditor::updateInspector()
         selInfo = juce::String (juce::CharPointer_UTF8 ("Origine : ")) + noteName (n.nearestSemitone()) + " "
                   + (n.deviationCents() >= 0 ? "+" : juce::String (juce::CharPointer_UTF8 ("−"))) + juce::String (juce::roundToInt (std::abs (n.deviationCents()))) + " cents"
                   + juce::String (juce::CharPointer_UTF8 (" · durée ")) + juce::String ((double) (n.end - n.start) / sr, 2) + " s"
-                  + (n.isEdited() ? juce::String (juce::CharPointer_UTF8 ("\nModifiée de ")) + juce::String (juce::roundToInt (n.shift * 100.0f)) + " cents" : juce::String());
+                  + (std::abs (n.shift) > 1.0e-4f ? juce::String::fromUTF8 ("\nModifiée de ") + juce::String (juce::roundToInt (n.shift * 100.0f)) + " cents"
+                                       : (n.isEdited() ? juce::String::fromUTF8 ("\nExpression modifiée") : juce::String()));
     }
     else
     {
@@ -901,7 +972,10 @@ void SolfaEditor::resetSelection()
 {
     std::vector<int> idx (roll.getSelection().begin(), roll.getSelection().end());
     if (! idx.empty())
-        session.setEdits (idx, std::vector<float> (idx.size(), 0.0f), std::vector<float> (idx.size(), 0.0f), true, "Remettre d'origine");
+    {
+        Session::EditValues v; v.shift = 0.0f; v.flatten = 0.0f; v.vibrato = 1.0f; v.transition = 0.5f;
+        session.applyEdits (idx, std::vector<Session::EditValues> (idx.size(), v), true, "Remettre d'origine");
+    }
 }
 
 void SolfaEditor::nudgeSelection (float semis)
@@ -919,14 +993,33 @@ void SolfaEditor::nudgeSelection (float semis)
         session.setShifts (idx, vals, true, "Transposer");
 }
 
-void SolfaEditor::showTab (bool choir)
+void SolfaEditor::applyExpression (bool vibrato)
 {
+    std::vector<int> idx (roll.getSelection().begin(), roll.getSelection().end());
+    if (idx.empty()) return;
+    Session::EditValues v;
+    if (vibrato) v.vibrato = (float) vibSlider.getValue() / 100.0f;
+    else v.transition = (float) transSlider.getValue() / 100.0f;
+    session.applyEdits (idx, std::vector<Session::EditValues> (idx.size(), v), true,
+                        vibrato ? juce::String ("Vibrato") : juce::String ("Transition"), sliderNewTx);
+    // pendant un glisser, toutes les retouches forment une seule annulation
+    sliderNewTx = ! (vibSlider.isMouseButtonDown() || transSlider.isMouseButtonDown());
+    repaint (inspectorArea);
+}
+
+void SolfaEditor::showTab (int which)
+{
+    tab = which;
+    const bool choir = which == 2;
     choirTab = choir;
-    tabTune.setToggleState (! choir, juce::dontSendNotification);
+    tabTune.setToggleState (which == 0, juce::dontSendNotification);
+    tabExpr.setToggleState (which == 1, juce::dontSendNotification);
     tabChoir.setToggleState (choir, juce::dontSendNotification);
     for (juce::Component* c : { (juce::Component*) &keyBox, (juce::Component*) &amount, (juce::Component*) &drift,
                                 (juce::Component*) &correctSelBtn, (juce::Component*) &resetBtn, (juce::Component*) &correctAllBtn })
-        c->setVisible (! choir);
+        c->setVisible (which == 0);
+    for (juce::Component* c : { (juce::Component*) &vibSlider, (juce::Component*) &transSlider, (juce::Component*) &exprResetBtn })
+        c->setVisible (which == 1);
     for (auto& chip : choirChip) chip.setVisible (choir);
     choirLevel.setVisible (choir);
     choirListenBtn.setVisible (choir);

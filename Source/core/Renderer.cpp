@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 
 namespace solfa
 {
@@ -65,15 +66,82 @@ float Renderer::slowPitchAt (const Note& n, const std::vector<PitchFrame>& frame
     return count > 0 ? (float) (sum / count) : n.pitchCenter;
 }
 
+float Renderer::rawPitchAt (const Note& n, const std::vector<PitchFrame>& frames, int64_t t)
+{
+    float best = n.pitchCenter;
+    int64_t bestD = INT64_MAX;
+    for (int f = n.firstFrame; f <= n.lastFrame && f < (int) frames.size(); ++f)
+    {
+        const auto& fr = frames[(size_t) f];
+        if (! fr.voiced) continue;
+        const int64_t d = fr.sample > t ? fr.sample - t : t - fr.sample;
+        if (d < bestD) { bestD = d; best = fr.midi; }
+        else if (fr.sample > t) break;
+    }
+    return best;
+}
+
+float Renderer::expressionOffset (const std::vector<Note>& notes, int i,
+                                  const std::vector<PitchFrame>& frames, int64_t t, double sr)
+{
+    const auto& n = notes[(size_t) i];
+    const bool vib = std::abs (n.vibrato - 1.0f) > 1.0e-3f;
+    const bool tr = std::abs (n.transition - 0.5f) > 1.0e-3f;
+    if (n.driftFlatten <= 0.0f && ! vib && ! tr)
+        return 0.0f;
+
+    const float slow = slowPitchAt (n, frames, t, sr);
+    float off = 0.0f;
+
+    // Lissage de la dérive lente
+    if (n.driftFlatten > 0.0f)
+        off -= n.driftFlatten * (slow - n.pitchCenter);
+
+    // Vibrato : la partie rapide (mesurée - lente) est réduite ou amplifiée
+    if (vib)
+        off += (n.vibrato - 1.0f) * (rawPitchAt (n, frames, t) - slow);
+
+    if (tr)
+    {
+        const double since = (double) (t - n.start) / sr; // secondes depuis le début de la note
+        if (n.transition < 0.5f)
+        {
+            // Attaque plus franche : on efface l'écart d'attaque (le « glissé » naturel) sur 120 ms
+            const double w = 0.12;
+            if (since < w)
+            {
+                const float k = (0.5f - n.transition) * 2.0f;
+                const float fade = (float) (1.0 - since / w);
+                off -= k * fade * (slow - n.pitchCenter + (rawPitchAt (n, frames, t) - slow));
+            }
+        }
+        else if (i > 0)
+        {
+            // Glissé : la note part de la hauteur de la précédente (si elles sont proches)
+            const auto& p = notes[(size_t) i - 1];
+            const double gap = (double) (n.start - p.end) / sr;
+            const double g = (n.transition - 0.5f) * 2.0 * 0.18; // jusqu'à 180 ms de glissé
+            if (gap < 0.2 && since < g && g > 0.0)
+            {
+                const double x = since / g;
+                const float s = (float) (x * x * (3.0 - 2.0 * x)); // courbe douce
+                off += (1.0f - s) * (p.editedPitch() - n.editedPitch());
+            }
+        }
+    }
+    return off;
+}
+
 float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
                          int64_t t, double sr, const std::vector<PitchFrame>* frames)
 {
-    // Décalage d'une note à l'instant t (avec lissage de la dérive si demandé)
+    // Décalage d'une note à l'instant t, expression comprise
+    int currentIndex = -1;
     auto noteShift = [&] (const Note& n, double at) -> float
     {
         float s = n.shift;
-        if (frames != nullptr && n.driftFlatten > 0.0f)
-            s -= n.driftFlatten * (slowPitchAt (n, *frames, (int64_t) at, sr) - n.pitchCenter);
+        if (frames != nullptr && currentIndex >= 0)
+            s += expressionOffset (notes, currentIndex, *frames, (int64_t) at, sr);
         return s;
     };
 
@@ -85,6 +153,7 @@ float Renderer::shiftAt (const std::vector<Note>& notes, const RenderRegion& r,
     for (int i = r.firstNote; i <= r.lastNote; ++i)
     {
         const auto& n = notes[(size_t) i];
+        currentIndex = i;
         const double len = (double) (n.end - n.start);
         const double rr = std::min (ramp, len * 0.25);
         const P a { (double) n.start + rr, noteShift (n, (double) n.start + rr) };

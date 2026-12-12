@@ -124,9 +124,14 @@ private:
     DragCard choirCard { session, DragCard::Kind::choir };
 
     // Onglets de l'inspecteur
-    juce::TextButton tabTune { "Justesse" }, tabChoir { juce::String::fromUTF8 ("Chœur") };
+    juce::TextButton tabTune { "Justesse" }, tabExpr { "Expression" }, tabChoir { juce::String::fromUTF8 ("Chœur") };
+    int tab = 0; // 0 justesse, 1 expression, 2 chœur
     bool choirTab = false, lastChoirBusy = false;
-    void showTab (bool choir);
+    void showTab (int which);
+    juce::Slider vibSlider, transSlider;
+    juce::TextButton exprResetBtn { juce::String::fromUTF8 ("Expression d'origine") };
+    bool sliderNewTx = true;
+    void applyExpression (bool vibrato);
     juce::TextButton choirChip[4] { juce::TextButton (juce::String::fromUTF8 ("Tierce ↑")), juce::TextButton (juce::String::fromUTF8 ("Quinte ↑")),
                                     juce::TextButton (juce::String::fromUTF8 ("Tierce ↓")), juce::TextButton (juce::String::fromUTF8 ("Octave ↑")) };
     juce::Slider choirLevel;

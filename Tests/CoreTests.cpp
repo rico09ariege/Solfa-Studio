@@ -258,6 +258,55 @@ int main()
         check (good, "chœur à la tierce : Si Do Ré Mi Fa# (" + std::to_string (cn.size()) + " notes)");
     }
 
+    // ---- 9. Vibrato et transitions ------------------------------------------
+    {
+        std::vector<TrueNote> tn { { 0.10, 0.80, 60.0f }, { 0.92, 0.80, 64.0f } }; // Do puis Mi, avec vibrato
+        auto v = synthVoice (tn, sr, 1.9);
+        auto fr = PitchAnalyzer::analyze (v.data(), (int64_t) v.size(), sr, as);
+        auto nn = NoteSegmenter::segment (fr, sr, as.hopSamples);
+        AudioData s1; s1.sampleRate = sr; s1.channels = { v };
+        if (nn.size() == 2)
+        {
+            // amplitude du vibrato = écart-type de (hauteur - hauteur lente) au milieu de la note
+            auto vibDepth = [&] (const std::vector<PitchFrame>& f, const Note& n)
+            {
+                double s2 = 0; int c = 0;
+                for (int i = n.firstFrame + 40; i <= n.lastFrame - 10; ++i)
+                {
+                    if (! f[(size_t) i].voiced) continue;
+                    const double d = f[(size_t) i].midi - Renderer::slowPitchAt (n, f, f[(size_t) i].sample, sr);
+                    s2 += d * d; ++c;
+                }
+                return (float) std::sqrt (s2 / std::max (1, c)) * 100.0f;
+            };
+            auto renderAndMeasure = [&] (float vib)
+            {
+                auto e = nn;
+                e[0].vibrato = vib;
+                AudioData o;
+                Renderer::renderAll (s1, e, o, &fr);
+                auto f2 = PitchAnalyzer::analyze (o.channels[0].data(), o.length(), sr, as);
+                auto n2 = NoteSegmenter::segment (f2, sr, as.hopSamples);
+                return n2.empty() ? -1.0f : vibDepth (f2, n2[0]);
+            };
+            const float d1 = vibDepth (fr, nn[0]);
+            const float d0 = renderAndMeasure (0.0f);
+            const float d2 = renderAndMeasure (2.0f);
+            check (d0 >= 0 && d0 < d1 * 0.45f, "vibrato effacé : " + std::to_string (d1) + " → " + std::to_string (d0) + " cents");
+            check (d2 > d1 * 1.5f, "vibrato accentué : " + std::to_string (d1) + " → " + std::to_string (d2) + " cents");
+
+            // Glissé : au début de la 2e note, la hauteur part du Do (60) vers le Mi (64)
+            auto e = nn;
+            e[1].transition = 1.0f;
+            const int64_t t = e[1].start + (int64_t) (0.03 * sr);
+            const float off = Renderer::expressionOffset (e, 1, fr, t, sr);
+            check (off < -1.5f, "glissé : 30 ms après l'attaque, la note est encore " + std::to_string (off) + " demi-ton sous le Mi");
+            const float offLate = Renderer::expressionOffset (e, 1, fr, e[1].start + (int64_t) (0.3 * sr), sr);
+            check (std::abs (offLate) < 0.3f, "glissé terminé après 180 ms");
+        }
+        else check (false, "vibrato : 2 notes attendues (trouvé " + std::to_string (nn.size()) + ")");
+    }
+
     std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ECHOUENT", failures, failures > 1 ? "s" : "");
     return failures == 0 ? 0 : 1;
 }
