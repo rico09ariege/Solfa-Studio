@@ -22,10 +22,15 @@ struct ChoirVoice
     En chromatique : tierce majeure, quinte juste, octave. */
 int transposeInScale (int midi, const Key& key, int degrees);
 
-/** Fabrique le chœur (stéréo) : uniquement pendant les notes, jamais sur les respirations. */
+/** Fabrique le chœur : une piste mono par voix (dans l'ordre de `voices`), déjà retardée
+    et multipliée par voice.gain ; uniquement pendant les notes, jamais sur les respirations.
+    La place gauche/droite (voice.pan) est appliquée au mixage, voir mixChoir. */
 void renderChoir (const AudioData& source, const std::vector<Note>& notes,
                   const std::vector<PitchFrame>& frames, const Key& key,
                   const std::vector<ChoirVoice>& voices, AudioData& out,
                   const std::function<bool()>& shouldStop = {});
+
+/** Mélange les voix en stéréo avec leur volume et leur place gauche/droite. */
+void mixChoir (const AudioData& voicesMono, const std::vector<float>& gains, const std::vector<float>& pans, AudioData& stereoOut);
 
 } // namespace solfa

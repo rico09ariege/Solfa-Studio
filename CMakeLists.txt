@@ -110,4 +110,12 @@ if(SOLFA_BUILD_PLUGIN)
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
+
+    if(SOLFA_DEV_HOOKS)
+        # Test d'intégration : faux DAW qui joue une piste à travers le plugin
+        add_executable(solfa_host_test Tests/HostTest.cpp)
+        target_include_directories(solfa_host_test PRIVATE Source/app)
+        target_link_libraries(solfa_host_test PRIVATE SolfaStudio solfa_core juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp)
+        target_compile_definitions(solfa_host_test PRIVATE $<TARGET_PROPERTY:SolfaStudio,COMPILE_DEFINITIONS>)
+    endif()
 endif()

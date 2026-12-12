@@ -100,8 +100,10 @@ juce::Font LookAndFeel::getPopupMenuFont()
 }
 
 void LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
-                                    juce::Slider::SliderStyle, juce::Slider&)
+                                    juce::Slider::SliderStyle, juce::Slider& slider)
 {
+    const bool bipolar = (bool) slider.getProperties().getWithDefault ("bipolar", false);
+    if (! slider.isEnabled()) g.setOpacity (0.4f);
     const float cy = (float) y + (float) h * 0.5f;
     juce::Rectangle<float> track ((float) x, cy - 3.0f, (float) w, 6.0f);
     g.setColour (panel2);
@@ -109,9 +111,18 @@ void LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int 
     g.setColour (line);
     g.drawRoundedRectangle (track, 3.0f, 1.0f);
     g.setColour (accent);
-    g.fillRoundedRectangle (track.withRight (pos), 3.0f);
+    if (bipolar)
+    {
+        const float mid = track.getCentreX();
+        g.fillRoundedRectangle (juce::Rectangle<float> (std::min (mid, pos), track.getY(), std::abs (pos - mid), track.getHeight()), 3.0f);
+        g.setColour (muted);
+        g.fillRect (mid - 0.5f, track.getY() - 3.0f, 1.0f, track.getHeight() + 6.0f);
+    }
+    else
+        g.fillRoundedRectangle (track.withRight (pos), 3.0f);
     g.setColour (text);
-    g.fillEllipse (pos - 8.0f, cy - 8.0f, 16.0f, 16.0f);
+    const float r = w < 90 ? 6.0f : (h < 24 ? 7.0f : 8.0f);
+    g.fillEllipse (pos - r, cy - r, r * 2.0f, r * 2.0f);
 }
 
 } // namespace solfa::theme

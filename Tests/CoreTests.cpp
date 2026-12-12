@@ -249,8 +249,13 @@ int main()
         AudioData choir;
         ChoirVoice third; third.degrees = 2; third.detuneCents = 0.0f; third.delayMs = 0.0f;
         renderChoir (s1, nn, fr, solMaj, { third }, choir);
-        std::vector<float> mono (choir.channels[0].size());
-        for (size_t i = 0; i < mono.size(); ++i) mono[i] = choir.channels[0][i] + choir.channels[1][i];
+        check (choir.numChannels() == 1, "une piste par voix de chœur");
+        std::vector<float> mono = choir.channels[0];
+        AudioData st;
+        mixChoir (choir, { 1.0f }, { -1.0f }, st);
+        float r = 0, l = 0;
+        for (size_t i = 0; i < mono.size(); ++i) { l += std::abs (st.channels[0][i]); r += std::abs (st.channels[1][i]); }
+        check (l > 0 && r < l * 1e-3f, "balance : voix placée tout à gauche");
         auto cn = NoteSegmenter::segment (PitchAnalyzer::analyze (mono.data(), (int64_t) mono.size(), sr, as), sr, as.hopSamples);
         const float expect[] = { 59, 60, 62, 64, 66 }; // Si Do Ré Mi Fa#
         bool good = cn.size() == 5;

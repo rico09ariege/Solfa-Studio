@@ -62,7 +62,7 @@ void renderChoir (const AudioData& src, const std::vector<Note>& notes,
     const int64_t len = src.length();
     const double sr = src.sampleRate;
     out.sampleRate = sr;
-    out.channels.assign (2, std::vector<float> ((size_t) len, 0.0f));
+    out.channels.assign (voices.size(), std::vector<float> ((size_t) len, 0.0f));
     if (len == 0 || notes.empty() || voices.empty())
         return;
 
@@ -92,8 +92,6 @@ void renderChoir (const AudioData& src, const std::vector<Note>& notes,
         Renderer::renderAll (src, harm, tmp, &frames, voice.formantSemis);
 
         const auto delay = (int64_t) (voice.delayMs * 0.001 * sr);
-        const float gl = voice.gain * std::sqrt (0.5f * (1.0f - voice.pan));
-        const float gr = voice.gain * std::sqrt (0.5f * (1.0f + voice.pan));
         const int C = tmp.numChannels();
         for (int64_t t = 0; t + delay < len; ++t)
         {
@@ -102,8 +100,26 @@ void renderChoir (const AudioData& src, const std::vector<Note>& notes,
             float s = 0.0f;
             for (int c = 0; c < C; ++c) s += tmp.channels[(size_t) c][(size_t) t];
             s = s / (float) C * m;
-            out.channels[0][(size_t) (t + delay)] += s * gl;
-            out.channels[1][(size_t) (t + delay)] += s * gr;
+            out.channels[(size_t) v][(size_t) (t + delay)] += s * voice.gain;
+        }
+    }
+}
+
+void mixChoir (const AudioData& in, const std::vector<float>& gains, const std::vector<float>& pans, AudioData& out)
+{
+    const int64_t len = in.length();
+    out.sampleRate = in.sampleRate;
+    out.channels.assign (2, std::vector<float> ((size_t) len, 0.0f));
+    for (int v = 0; v < in.numChannels(); ++v)
+    {
+        const float g = v < (int) gains.size() ? gains[(size_t) v] : 1.0f;
+        const float p = v < (int) pans.size() ? std::clamp (pans[(size_t) v], -1.0f, 1.0f) : 0.0f;
+        const float gl = g * std::sqrt (0.5f * (1.0f - p)), gr = g * std::sqrt (0.5f * (1.0f + p));
+        const auto& src = in.channels[(size_t) v];
+        for (int64_t t = 0; t < len; ++t)
+        {
+            out.channels[0][(size_t) t] += src[(size_t) t] * gl;
+            out.channels[1][(size_t) t] += src[(size_t) t] * gr;
         }
     }
 }
