@@ -67,6 +67,18 @@ bool SolfaProcessor::isUsingAra() const noexcept
    #endif
 }
 
+juce::String SolfaProcessor::araStatus() const
+{
+   #if JucePlugin_Enable_ARA
+    if (isUsingAra())           return {};
+    if (isBoundToARA())         return juce::String::fromUTF8 ("ARA branché sans lecture");
+    if (solfaAraFactoryRequests() > 0) return juce::String::fromUTF8 ("ARA vu par le DAW, non branché");
+    return juce::String::fromUTF8 ("ARA non proposé par le DAW");
+   #else
+    return "ARA absent de cette version";
+   #endif
+}
+
 void SolfaProcessor::syncAra()
 {
    #if JucePlugin_Enable_ARA

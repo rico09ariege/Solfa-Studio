@@ -834,7 +834,8 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.setFont (mono (11.0f));
     g.drawText ((processor.isStandalone() ? juce::String ("AUTONOME")
                 : processor.isUsingAra() ? juce::String::fromUTF8 ("PLUGIN · ARA")
-                : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN")))
+                : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN"))
+                  + juce::String::fromUTF8 (" · ") + processor.araStatus())
                 + juce::String::fromUTF8 (" · v") + JucePlugin_VersionString,
                 ft, juce::Justification::centredRight);
 }

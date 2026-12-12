@@ -4,6 +4,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+/** Diagnostic : le DAW a-t-il demandé l'usine ARA de Solfa ? (compteur global) */
+int solfaAraFactoryRequests() noexcept;
+
 #if JucePlugin_Enable_ARA
 
 namespace solfa { class Session; }

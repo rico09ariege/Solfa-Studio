@@ -46,6 +46,8 @@ public:
 
     /** Vrai quand le DAW a branché Solfa en extension ARA (lecture directe de l'objet audio). */
     bool isUsingAra() const noexcept;
+    /** Texte court qui explique l'état ARA (pour le pied de page). */
+    juce::String araStatus() const;
 
     /** Fil principal : charge dans Solfa l'objet audio ARA s'il a changé. */
     void syncAra();

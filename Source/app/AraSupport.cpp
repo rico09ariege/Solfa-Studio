@@ -1,6 +1,10 @@
 // Solfa Studio — extension ARA2
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "AraSupport.h"
+#include <atomic>
+
+static std::atomic<int> araFactoryRequests { 0 };
+int solfaAraFactoryRequests() noexcept { return araFactoryRequests.load(); }
 
 #if JucePlugin_Enable_ARA
 
@@ -52,6 +56,7 @@ juce::ARAPlaybackRenderer* SolfaDocumentController::doCreatePlaybackRenderer() n
 
 const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory()
 {
+    ++araFactoryRequests;
     return juce::ARADocumentControllerSpecialisation::createARAFactory<SolfaDocumentController>();
 }
 
