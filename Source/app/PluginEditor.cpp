@@ -502,6 +502,19 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     choirLevel.setDoubleClickReturnValue (true, 100.0);
     choirLevel.onValueChange = [this] { session.choirLevel = (float) choirLevel.getValue() / 100.0f; repaint (inspectorArea); };
     addChildComponent (choirLevel);
+    choirStyleBox.addItem (juce::String::fromUTF8 ("Pop : voix chantantes"), 2);
+    choirStyleBox.addItem (juce::String::fromUTF8 ("Choral : conduite stricte"), 3);
+    choirStyleBox.addItem (juce::String::fromUTF8 ("Classique : copie transposée"), 1);
+    choirStyleBox.setSelectedId (session.getChoirStyle() + 1, juce::dontSendNotification);
+    choirStyleBox.setTooltip (juce::String::fromUTF8 ("Pop et Choral composent une vraie partie pour chaque voix (accords déduits de la mélodie, "
+                                                      "notes tenues, mouvements contraires). Classique transpose chaque note, comme avant."));
+    choirStyleBox.onChange = [this]
+    {
+        const int id = choirStyleBox.getSelectedId();
+        if (id >= 1 && id <= 3) session.setChoirStyle (id - 1);
+        repaint (inspectorArea);
+    };
+    addChildComponent (choirStyleBox);
     addChildComponent (choirListenBtn);
     choirListenBtn.setWantsKeyboardFocus (false);
     choirListenBtn.setToggleState (session.choirListen.load(), juce::dontSendNotification);
@@ -646,7 +659,12 @@ void SolfaEditor::resized()
 
     // Onglet Chœur : une ligne par voix (activer · volume · gauche/droite)
     auto c = ins;
-    c.removeFromTop (20);
+    {
+        auto r = c.removeFromTop (28);
+        r.removeFromLeft (52); // « Style » (dessiné)
+        choirStyleBox.setBounds (r);
+    }
+    c.removeFromTop (22);
     for (int k = 0; k < 4; ++k)
     {
         auto r = c.removeFromTop (28);
@@ -656,7 +674,7 @@ void SolfaEditor::resized()
         voiceVol[k].setBounds (r.removeFromLeft (w));
         r.removeFromLeft (8);
         voicePanS[k].setBounds (r);
-        c.removeFromTop (5);
+        c.removeFromTop (3);
     }
     c.removeFromTop (18);
     choirLevel.setBounds (c.removeFromTop (20));
@@ -780,6 +798,11 @@ void SolfaEditor::paint (juce::Graphics& g)
         g.setFont (sans (11.0f));
         g.setColour (muted);
         const float hy = (float) choirChip[0].getY() - 18.0f;
+        g.setFont (sans (12.5f));
+        g.setColour (text);
+        g.drawText ("Style", juce::Rectangle<float> ((float) choirChip[0].getX(), (float) choirStyleBox.getY(), 52.0f, (float) choirStyleBox.getHeight()), juce::Justification::centredLeft);
+        g.setFont (sans (11.0f));
+        g.setColour (muted);
         g.drawText (juce::String::fromUTF8 ("VOIX (EMPILABLES)"), juce::Rectangle<float> ((float) choirChip[0].getX(), hy, 100.0f, 14.0f), juce::Justification::centredLeft);
         g.drawText ("VOLUME", voiceVol[0].getBounds().toFloat().withY (hy).withHeight (14.0f), juce::Justification::centred);
         g.drawText (juce::String::fromUTF8 ("G ↔ D"), voicePanS[0].getBounds().toFloat().withY (hy).withHeight (14.0f), juce::Justification::centred);
@@ -1081,6 +1104,7 @@ void SolfaEditor::showTab (int which)
     for (auto& chip : choirChip) chip.setVisible (choir);
     for (int k = 0; k < 4; ++k) { voiceVol[k].setVisible (choir); voicePanS[k].setVisible (choir); }
     choirLevel.setVisible (choir);
+    choirStyleBox.setVisible (choir);
     choirListenBtn.setVisible (choir);
     repaint (inspectorArea);
 }

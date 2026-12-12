@@ -10,7 +10,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.2
+## Ce que fait la version 0.3
 
 - Ouverture d'un fichier **WAV, AIFF, FLAC, OGG ou MP3** (bouton ou glisser-déposer)
 - **Analyse automatique** des notes (voix ou instrument monophonique)
@@ -26,7 +26,11 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - Lecture en boucle, annuler / rétablir (Ctrl+Z / Ctrl+Y)
 - **Export** WAV 24 bits, AIFF, FLAC ou OGG
 - **Expression** (onglet *Expression*) : pour les notes sélectionnées, **vibrato** de 0 % (effacé) à 200 % (accentué), et **transition** de franche (attaque nette) à glissée (portamento depuis la note précédente). La courbe cyan montre le résultat en direct
-- **Générateur de chœurs** (onglet *Chœur*) : tierce ↑, quinte ↑, tierce ↓, octave ↑, empilables pour un accord complet. Les voix suivent la gamme, ont chacune un timbre, un petit retard et une place stéréo différents (comme de vrais choristes), et n'apparaissent que pendant les notes (pas de respirations doublées). Chaque voix a son **volume** et sa **place gauche/droite** réglables. Elles s'affichent en violet dans le piano-roll
+- **Générateur de chœurs** (onglet *Chœur*) : tierce ↑, quinte ↑, tierce ↓, octave ↑, empilables pour un accord complet. Trois **styles** (nouveau en 0.3) :
+  - *Pop* et *Choral* **composent** une vraie partie pour chaque voix au lieu de copier la mélodie : Solfa déduit les accords portés par la mélodie, puis choisit la ligne de chaque voix sur toute la phrase (notes de l'accord, notes tenues, mouvements contraires, petits intervalles, pas de quintes parallèles, pas de croisement, tessiture respectée). *Choral* suit des règles de conduite des voix plus strictes ;
+  - *Classique* garde l'ancien comportement (chaque note transposée dans la gamme). Les projets créés avant la 0.3 s'ouvrent dans ce style, leur son ne change pas.
+
+  Chaque voix a son timbre, un petit retard, son **volume** et sa **place gauche/droite**, et n'apparaît que pendant les notes (pas de respirations doublées). Les voix s'affichent en violet dans le piano-roll
 - **Glisser vers le DAW** : trois cartes — *Voix corrigée*, *Notes MIDI* et *Chœur*, à attraper à la souris. Lâche-les dans ton DAW : une nouvelle piste est créée. Le fichier démarre au tout début du projet (avec du silence avant la zone choisie) : dépose-le au début de la timeline, il tombe pile en face de l'original. Les fichiers sont rangés dans `Documents/Solfa Studio/Exports`
 - Dans un DAW : **capture de la piste** — insère Solfa en premier effet de ta piste, lance la lecture du passage, arrête : Solfa analyse aussitôt. Ensuite, la version corrigée est jouée à sa place sur la timeline, et les corrections sont **sauvegardées avec le projet** (l'audio capturé est rangé dans `Documents/Solfa Studio/Captures`)
 - **Extension ARA2** (nouveau en 0.2) : dans un DAW compatible ARA (REAPER, Cubase, Studio One, Logic…), Solfa lit **directement l'objet audio** de ta piste, sans capture. Les notes apparaissent tout de suite, et la version corrigée est jouée à la place de l'objet, même si tu le déplaces sur la timeline. Si le DAW ne gère pas ARA, la capture reste disponible

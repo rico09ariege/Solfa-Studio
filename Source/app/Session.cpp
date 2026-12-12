@@ -5,6 +5,7 @@
 #include "PitchAnalyzer.h"
 #include "Scale.h"
 #include "Choir.h"
+#include "Harmonizer.h"
 
 #include <signalsmith-stretch/signalsmith-stretch.h>
 
@@ -503,9 +504,14 @@ void Session::doRender()
         choirBusy = true;
         std::vector<ChoirVoice> voices;
         std::array<int, 4> bits { 0, 0, 0, 0 };
+        Key key; key.tonic = keyTonic.load(); key.minor = keyMinor.load();
+        const int style = choirStyle.load();
+        // Lignes composées sur toute la phrase (ou transposition note à note en style classique)
+        auto lines = computeChoirLines (snapshot, src->sampleRate, key, mask, style);
         auto add = [&] (int bit, int deg, float formant, float delay)
         {
             ChoirVoice v; v.degrees = deg; v.formantSemis = formant; v.delayMs = delay; v.gain = 1.0f;
+            if (voices.size() < lines.size()) v.targets = lines[voices.size()];
             bits[voices.size()] = bit;
             voices.push_back (v);
         };
@@ -514,7 +520,10 @@ void Session::doRender()
         if (mask & choirThirdDown) add (2, -2, -1.0f, 20.0f);
         if (mask & choirOctaveUp)  add (3,  7,  1.5f, 12.0f);
         newBits = bits;
-        Key key; key.tonic = keyTonic.load(); key.minor = keyMinor.load();
+        {
+            std::lock_guard<std::mutex> l (dataMutex);
+            lastChoirLines = { lines, mask, snapshot.size(), style };
+        }
         choir = std::make_shared<AudioData>();
         renderChoir (*src, snapshot, frameSnap, key, voices, *choir,
                      [this] { return renderRequested.load() || threadShouldExit(); });
@@ -527,6 +536,29 @@ void Session::doRender()
         playChoir = std::move (choir);
         choirChanBit = newBits;
     }
+}
+
+void Session::setChoirStyle (int style)
+{
+    choirStyle = juce::jlimit (0, 2, style);
+    requestRender();
+}
+
+Session::ChoirLines Session::getChoirLines() const
+{
+    std::lock_guard<std::mutex> l (dataMutex);
+    return lastChoirLines;
+}
+
+std::vector<std::vector<int>> Session::computeChoirLines (const std::vector<Note>& notes, double sampleRate,
+                                                          const Key& key, int mask, int style)
+{
+    std::vector<LeadNote> lead;
+    lead.reserve (notes.size());
+    const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+    for (const auto& n : notes)
+        lead.push_back ({ (int) std::lround (n.editedPitch()), (double) n.start / sr, (double) n.end / sr, n.level });
+    return harmonizeChoir (lead, key, mask & 15, (HarmonyStyle) juce::jlimit (0, 2, style));
 }
 
 void Session::setChoirMask (int mask)
@@ -1095,6 +1127,7 @@ juce::ValueTree Session::toState() const
     t.setProperty ("keyMinor", keyMinor.load(), nullptr);
     t.setProperty ("keyAuto", keyAuto.load(), nullptr);
     t.setProperty ("choirMask", choirMask.load(), nullptr);
+    t.setProperty ("choirStyle", choirStyle.load(), nullptr);
     t.setProperty ("choirLevel", choirLevel.load(), nullptr);
     for (int k = 0; k < 4; ++k)
     {
@@ -1142,6 +1175,8 @@ void Session::restoreState (const juce::ValueTree& t)
     keyTonic = juce::jlimit (-1, 11, (int) t.getProperty ("keyTonic", -1));
     keyMinor = (bool) t.getProperty ("keyMinor", false);
     choirMask = juce::jlimit (0, 15, (int) t.getProperty ("choirMask", 0));
+    // Projet d'avant le moteur d'harmonie : on garde le son d'origine (classique)
+    choirStyle = juce::jlimit (0, 2, (int) t.getProperty ("choirStyle", 0));
     const float cl = (float) (double) t.getProperty ("choirLevel", 1.0);
     choirLevel = std::isfinite (cl) ? juce::jlimit (0.0f, 2.0f, cl) : 1.0f;
     for (int k = 0; k < 4; ++k)

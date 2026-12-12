@@ -7,6 +7,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include "NoteModel.h"
+#include "Scale.h"
 #include "Renderer.h"
 
 #include <array>
@@ -137,6 +138,16 @@ public:
     std::array<std::atomic<float>, 4> voicePan { -0.45f, 0.45f, 0.25f, -0.25f };
     std::atomic<bool> choirListen { true };
     bool isChoirBusy() const noexcept { return choirBusy.load(); }
+    /** Style d'harmonie : 0 classique (transposition), 1 pop, 2 choral (voir Harmonizer.h). */
+    void setChoirStyle (int style);
+    int getChoirStyle() const noexcept { return choirStyle.load(); }
+    /** Lignes du chœur calculées au dernier rendu (une par bit actif, dans l'ordre des bits),
+        avec le masque et le nombre de notes pour lesquels elles valent. Pour l'affichage. */
+    struct ChoirLines { std::vector<std::vector<int>> lines; int mask = 0; size_t notes = 0; int style = 0; };
+    ChoirLines getChoirLines() const;
+    /** Calcule les lignes du chœur pour ces notes (même calcul que le rendu). */
+    static std::vector<std::vector<int>> computeChoirLines (const std::vector<Note>& notes, double sampleRate,
+                                                            const Key& key, int mask, int style);
     bool exportChoir (const juce::File& dest, juce::String& errorOut, bool selectionOnly = false);
     /** Demande un nouveau calcul (après un changement de tonalité, par exemple). */
     void requestRender() { ++notesVersion; renderRequested = true; notify(); }
@@ -179,6 +190,8 @@ private:
     std::shared_ptr<const AudioData> playOriginal, playEdited, playChoir; // playChoir : une piste mono par voix
     std::array<int, 4> choirChanBit { 0, 0, 0, 0 };   // piste du chœur → numéro de voix (0..3)
     std::atomic<int> choirMask { 0 };
+    std::atomic<int> choirStyle { 1 };   // nouveaux projets : harmonie « pop » ; anciens projets : classique
+    ChoirLines lastChoirLines;           // protégé par dataMutex
     std::atomic<bool> choirBusy { false };
     bool writeAudio (const AudioData& d, float gain, const juce::File& dest, const juce::String& format,
                      juce::String& err, bool selectionOnly);

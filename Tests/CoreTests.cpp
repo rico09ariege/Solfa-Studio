@@ -7,6 +7,10 @@
 #include "Renderer.h"
 #include "Scale.h"
 #include "Choir.h"
+#include "Harmonizer.h"
+#include "HarmonyExamples.h"
+
+#include <chrono>
 
 #include <algorithm>
 #include <cmath>
@@ -261,6 +265,33 @@ int main()
         bool good = cn.size() == 5;
         for (size_t i = 0; good && i < 5; ++i) good = std::abs (cn[i].pitchCenter - expect[i]) < 0.1f;
         check (good, "chœur à la tierce : Si Do Ré Mi Fa# (" + std::to_string (cn.size()) + " notes)");
+
+        // Moteur d'harmonie : le son produit chante exactement les hauteurs composées
+        if (nn.size() == 5)
+        {
+            std::vector<LeadNote> lead;
+            for (const auto& n : nn) lead.push_back ({ (int) std::lround (n.editedPitch()), n.start / sr, n.end / sr, n.level });
+            const auto lines = harmonizeChoir (lead, solMaj, 0b0001, HarmonyStyle::pop);
+            ChoirVoice smart = third;
+            smart.targets = lines[0];
+            AudioData sc;
+            renderChoir (s1, nn, fr, solMaj, { smart }, sc);
+            auto sn = NoteSegmenter::segment (PitchAnalyzer::analyze (sc.channels[0].data(), (int64_t) sc.channels[0].size(), sr, as), sr, as.hopSamples);
+            // deux notes composées identiques d'affilée peuvent se fondre en une : on compare trame à trame
+            bool ok = ! sn.empty();
+            std::string got;
+            for (const auto& n : sn)
+            {
+                const double mid = 0.5 * (double) (n.start + n.end);
+                int k = 0;
+                while (k + 1 < (int) nn.size() && (double) nn[(size_t) k].end < mid) ++k;
+                ok = ok && std::abs (n.pitchCenter - (float) lines[0][(size_t) k]) < 0.15f;
+                got += std::to_string ((int) std::lround (n.pitchCenter)) + " ";
+            }
+            std::string want;
+            for (int p : lines[0]) want += std::to_string (p) + " ";
+            check (ok, "chœur composé rendu aux bonnes hauteurs (voulu " + want + "/ entendu " + got + ")");
+        }
     }
 
     // ---- 9. Vibrato et transitions ------------------------------------------
@@ -310,6 +341,121 @@ int main()
             check (std::abs (offLate) < 0.3f, "glissé terminé après 180 ms");
         }
         else check (false, "vibrato : 2 notes attendues (trouvé " + std::to_string (nn.size()) + ")");
+    }
+
+
+    // ---- Harmonisation : voix composées ---------------------------------------
+    std::printf ("\n[Harmonisation]\n");
+    {
+        using namespace solfa::harmonytest;
+        int copiesClassic = 0, copiesSmart = 0, heldClassic = 0, heldSmart = 0, contraryClassic = 0, contrarySmart = 0;
+        for (const auto& ex : examples())
+        {
+            const auto classic = harmonizeChoir (ex.notes, ex.key, 0b1111, HarmonyStyle::classic);
+            // Non-régression : le style classique reste la transposition d'avant, note pour note
+            bool same = true;
+            static const int degs[4] = { 2, 4, -2, 7 };
+            for (int v = 0; v < 4; ++v)
+                for (size_t i = 0; i < ex.notes.size(); ++i)
+                    same = same && classic[(size_t) v][i] == transposeInScale (ex.notes[i].pitch, ex.key, degs[v]);
+            check (same, ex.name + " : style classique identique à l'ancien moteur");
+
+            for (auto style : { HarmonyStyle::pop, HarmonyStyle::choral })
+            {
+                const std::string tag = ex.name + (style == HarmonyStyle::pop ? " [pop]" : " [choral]");
+                const auto lines = harmonizeChoir (ex.notes, ex.key, 0b1111, style);
+                const auto again = harmonizeChoir (ex.notes, ex.key, 0b1111, style);
+                check (lines == again, tag + " : résultat stable d'un calcul à l'autre");
+                check (lines.size() == 4, tag + " : 4 voix");
+
+                bool inKey = true, ranges = true, order = true, octave = true, leaps = true;
+                for (size_t i = 0; i < ex.notes.size(); ++i)
+                {
+                    const int L = ex.notes[i].pitch;
+                    for (int v = 0; v < 3; ++v)
+                    {
+                        const int h = lines[(size_t) v][i];
+                        inKey = inKey && inScale (((h % 12) + 12) % 12, ex.key);
+                        const auto r = choirRole (v);
+                        ranges = ranges && h - L >= r.minInterval && h - L <= r.maxInterval && h >= 36 && h <= 84;
+                    }
+                    // pas de croisement : tierce ↓ < mélodie < tierce ↑ < quinte ↑, sans unisson
+                    order = order && lines[2][i] < L && L < lines[0][i] && lines[0][i] < lines[1][i];
+                    octave = octave && lines[3][i] == L + 12;
+                    if (i > 0 && ex.notes[i].start - ex.notes[i - 1].end <= 0.5)
+                        for (int v = 0; v < 3; ++v)
+                            leaps = leaps && std::abs (lines[(size_t) v][i] - lines[(size_t) v][i - 1]) <= 7;
+                }
+                check (inKey, tag + " : toutes les notes dans la gamme");
+                check (ranges, tag + " : tessiture et écarts à la mélodie respectés");
+                check (order, tag + " : aucune voix ne croise la mélodie ni une autre voix");
+                check (octave, tag + " : la doublure d'octave reste exacte");
+                check (leaps, tag + " : pas de saut de plus d'une quinte dans une phrase");
+
+                for (int v : { 0, 2 })
+                {
+                    const auto mS = measure (ex.notes, lines[(size_t) v], v == 0);
+                    const auto mC = measure (ex.notes, classic[(size_t) v], v == 0);
+                    check (mS.longDissonances <= 1, tag + " : pas de dissonance tenue (" + std::to_string (mS.longDissonances) + ")");
+                    check (mS.parallelPerfect == 0, tag + " : pas de quintes ni d'octaves parallèles");
+                    if (style == HarmonyStyle::pop)
+                    {
+                        copiesClassic += mC.exactParallel; copiesSmart += mS.exactParallel;
+                        heldClassic += mC.held; heldSmart += mS.held;
+                        contraryClassic += mC.contrary; contrarySmart += mS.contrary;
+                    }
+                }
+
+                // Optimisation globale : la ligne choisie ne coûte pas plus que la transposition
+                const auto w = HarmonyWeights::forStyle (style);
+                const auto chords = inferChords (ex.notes, ex.key, w);
+                const auto up = harmonizeVoice (ex.notes, ex.key, chords, choirRole (0), style, w);
+                const float cBest = scoreVoiceLine (ex.notes, ex.key, chords, choirRole (0), w, up);
+                const float cClassic = scoreVoiceLine (ex.notes, ex.key, chords, choirRole (0), w, classic[0]);
+                check (cBest <= cClassic + 1.0e-3f, tag + " : la ligne choisie (" + std::to_string (cBest)
+                                                     + ") coûte moins que la transposition (" + std::to_string (cClassic) + ")");
+            }
+
+            // Cohérence harmonique : accord de tonique en fin de phrase, notes longues dans l'accord
+            const auto chords = inferChords (ex.notes, ex.key, HarmonyWeights::forStyle (HarmonyStyle::pop));
+            check (chords.back() == 0, ex.name + " : la phrase se termine sur l'accord de tonique");
+            int longN = 0, longIn = 0;
+            for (size_t i = 0; i < ex.notes.size(); ++i)
+                if (ex.notes[i].end - ex.notes[i].start >= 0.9) // blanches et plus : les noires d'une gamme peuvent être des notes de passage
+                {
+                    ++longN;
+                    const auto t = chordPitchClasses (chords[i], ex.key);
+                    if (std::find (t.begin(), t.end(), ex.notes[i].pitch % 12) != t.end()) ++longIn;
+                }
+            check (longN > 0 && longIn == longN, ex.name + " : notes longues dans l'accord déduit (" + std::to_string (longIn) + "/" + std::to_string (longN) + ")");
+        }
+        std::printf ("    bilan pop vs classique : copies du mouvement %d → %d · notes tenues %d → %d · mouvements contraires %d → %d\n",
+                     copiesClassic, copiesSmart, heldClassic, heldSmart, contraryClassic, contrarySmart);
+        check (copiesSmart * 2 <= copiesClassic, "la voix ne copie plus le mouvement de la mélodie (au moins 2× moins)");
+        check (heldSmart > heldClassic && contrarySmart > contraryClassic, "plus de notes tenues et de mouvements contraires");
+
+        // Cas limites
+        check (harmonizeChoir ({}, Key{}, 0b1111, HarmonyStyle::pop).size() == 4, "mélodie vide : pas de plantage");
+        const auto one = harmonizeChoir ({ { 60, 0.0, 0.5, 0.5f } }, Key{}, 0b0001, HarmonyStyle::pop);
+        check (one.size() == 1 && one[0].size() == 1 && one[0][0] - 60 >= 2 && one[0][0] - 60 <= 9, "une seule note, gamme chromatique");
+        Key doMaj; doMaj.tonic = 0;
+        const auto high = harmonizeChoir ({ { 82, 0.0, 0.5, 0.5f }, { 83, 0.6, 1.1, 0.5f } }, doMaj, 0b0011, HarmonyStyle::pop);
+        check (high.size() == 2 && high[0].size() == 2, "mélodie très aiguë : contraintes impossibles traitées sans plantage");
+
+        // Performance : une chanson entière (2000 notes, 4 voix)
+        std::vector<LeadNote> song;
+        std::mt19937 rng (7);
+        int p = 62;
+        for (int i = 0; i < 2000; ++i)
+        {
+            p = std::clamp (p + (int) (rng() % 5) - 2, 55, 74);
+            song.push_back ({ p, i * 0.4, i * 0.4 + 0.35, 0.5f });
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto big = harmonizeChoir (song, doMaj, 0b1111, HarmonyStyle::choral);
+        const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        check (big.size() == 4 && big[0].size() == song.size(), "2000 notes harmonisées");
+        check (secs < 3.0, "2000 notes × 4 voix en " + std::to_string (secs) + " s (< 3 s)");
     }
 
     std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ECHOUENT", failures, failures > 1 ? "s" : "");

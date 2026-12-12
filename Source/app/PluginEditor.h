@@ -136,6 +136,7 @@ private:
     juce::TextButton choirChip[4] { juce::TextButton (juce::String::fromUTF8 ("Tierce ↑")), juce::TextButton (juce::String::fromUTF8 ("Quinte ↑")),
                                     juce::TextButton (juce::String::fromUTF8 ("Tierce ↓")), juce::TextButton (juce::String::fromUTF8 ("Octave ↑")) };
     juce::Slider choirLevel;
+    juce::ComboBox choirStyleBox;
     juce::Slider voiceVol[4], voicePanS[4];
     juce::TextButton choirListenBtn { juce::String::fromUTF8 ("Entendre le chœur avec la voix") };
     juce::String toast;

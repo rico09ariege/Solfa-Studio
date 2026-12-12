@@ -404,15 +404,23 @@ void PianoRoll::paint (juce::Graphics& g)
     {
         static const int degs[4] = { 2, 4, -2, 7 };
         const juce::Colour violet (0xffc4a1ff);
+        // Les lignes composées par le moteur d'harmonie (si à jour), sinon la transposition
+        const auto composed = session.getChoirLines();
+        const bool useComposed = session.getChoirStyle() != 0 && composed.mask == mask && composed.notes == notes.size()
+                                 && composed.style == session.getChoirStyle();
+        int lineIndex = 0;
         for (int v = 0; v < 4; ++v)
         {
             if (! (mask & (1 << v))) continue;
+            const std::vector<int>* line = useComposed && lineIndex < (int) composed.lines.size() ? &composed.lines[(size_t) lineIndex] : nullptr;
+            ++lineIndex;
             for (int i = 0; i < (int) notes.size(); ++i)
             {
                 const auto& n = notes[(size_t) i];
                 const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
                 const float lead = (size_t) i < animPitch.size() ? animPitch[(size_t) i] : n.editedPitch();
-                const int target = transposeInScale ((int) std::lround (lead), key, degs[v]);
+                const int target = line != nullptr && (size_t) i < line->size() ? (*line)[(size_t) i]
+                                                                                 : transposeInScale ((int) std::lround (lead), key, degs[v]);
                 auto b = blobBounds (i);
                 b = b.withSizeKeepingCentre (b.getWidth(), b.getHeight() * 0.62f).withY (pitchToY ((float) target) - b.getHeight() * 0.31f);
                 if (b.getRight() < area.getX() || b.getX() > area.getRight()) continue;

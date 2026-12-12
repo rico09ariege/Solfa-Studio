@@ -16,6 +16,8 @@ struct ChoirVoice
     float delayMs = 18.0f;      // petit retard, comme un vrai choriste
     float pan = 0.0f;           // -1 gauche … +1 droite
     float gain = 0.7f;
+    std::vector<int> targets;   // hauteur MIDI voulue pour chaque note (moteur d'harmonie) ;
+                                // vide = transposition de `degrees` dans la gamme (classique)
 };
 
 /** Transpose une note de `degrees` degrés à l'intérieur de la gamme.

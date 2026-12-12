@@ -85,7 +85,8 @@ void renderChoir (const AudioData& src, const std::vector<Note>& notes,
         {
             auto& n = harm[(size_t) i];
             const int lead = (int) std::lround (n.editedPitch());
-            const int target = transposeInScale (lead, key, voice.degrees);
+            const int target = (size_t) i < voice.targets.size() ? voice.targets[(size_t) i]
+                                                                 : transposeInScale (lead, key, voice.degrees);
             n.shift = (float) target - n.pitchCenter + voice.detuneCents * 0.01f * noteJitter (i, v);
         }
         AudioData tmp;

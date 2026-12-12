@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(SolfaStudio VERSION 0.2.3 LANGUAGES C CXX)
+project(SolfaStudio VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,7 +28,8 @@ add_library(solfa_core STATIC
     Source/core/NoteSegmenter.cpp
     Source/core/Renderer.cpp
     Source/core/Scale.cpp
-    Source/core/Choir.cpp)
+    Source/core/Choir.cpp
+    Source/core/Harmonizer.cpp)
 target_include_directories(solfa_core PUBLIC Source/core)
 target_link_libraries(solfa_core PUBLIC signalsmith-stretch)
 set_target_properties(solfa_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -42,6 +43,10 @@ if(SOLFA_BUILD_TESTS)
     enable_testing()
     add_executable(solfa_tests Tests/CoreTests.cpp)
     target_link_libraries(solfa_tests PRIVATE solfa_core)
+    target_include_directories(solfa_tests PRIVATE Tests)
+    add_executable(solfa_harmony_demo Tests/HarmonyDemo.cpp)
+    target_link_libraries(solfa_harmony_demo PRIVATE solfa_core)
+    target_include_directories(solfa_harmony_demo PRIVATE Tests)
     add_test(NAME core COMMAND solfa_tests)
 endif()
 
