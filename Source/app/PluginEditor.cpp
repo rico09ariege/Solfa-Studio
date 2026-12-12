@@ -123,7 +123,8 @@ DragCard::DragCard (Session& s, Kind k) : session (s), kind (k)
 juce::File DragCard::prepareFile (juce::String& err)
 {
     const bool sel = session.hasRange();
-    auto base = session.isFromCapture() ? juce::String ("Voix") : session.getFile().getFileNameWithoutExtension();
+    auto base = session.getAraSourceId() != 0 ? session.getDisplayName()
+              : session.isFromCapture() ? juce::String ("Voix") : session.getFile().getFileNameWithoutExtension();
     base = juce::File::createLegalFileName (base);
     const auto stamp = juce::Time::getCurrentTime().formatted ("%H-%M-%S");
     auto dir = Session::exportsFolder();
@@ -298,8 +299,21 @@ void EmptyState::paint (juce::Graphics& g)
 
     const auto st = session.getState();
     const bool busy = st == Session::State::loading || st == Session::State::analysing;
-    openButton.setVisible (! busy);
+    openButton.setVisible (! busy && ! araMode);
     auto c = r.getCentre();
+
+    if (! busy && araMode)
+    {
+        g.setColour (text);
+        g.setFont (sans (28.0f, true));
+        g.drawText (juce::String::fromUTF8 ("Solfa est branché en ARA"),
+                    juce::Rectangle<float> (r.getX(), c.y - 72.0f, r.getWidth(), 36.0f), juce::Justification::centred);
+        g.setColour (muted);
+        g.setFont (sans (15.0f));
+        g.drawText (juce::String::fromUTF8 ("Il lit directement l'objet audio de ta piste. S'il n'apparaît pas, vérifie que l'objet est bien sur cette piste."),
+                    juce::Rectangle<float> (r.getX(), c.y - 30.0f, r.getWidth(), 24.0f), juce::Justification::centred);
+        return;
+    }
 
     if (! busy && pluginMode && session.isCaptureArmed())
     {
@@ -570,8 +584,7 @@ void SolfaEditor::resized()
 
     auto h = headerArea.reduced (16, 12);
     h.removeFromLeft (200); // logo + titre
-    openBtn.setBounds (h.removeFromLeft (40));
-    h.removeFromLeft (8);
+    if (openBtn.isVisible()) { openBtn.setBounds (h.removeFromLeft (40)); h.removeFromLeft (8); }
     if (captureBtn.isVisible()) { captureBtn.setBounds (h.removeFromLeft (40)); h.removeFromLeft (8); }
     chipX = h.getX();
     h.removeFromLeft (200); // nom du fichier (dessiné)
@@ -688,12 +701,18 @@ void SolfaEditor::paint (juce::Graphics& g)
     const auto f = session.getFile();
     const double sr = session.getSampleRate();
     juce::String chipText = juce::CharPointer_UTF8 ("Aucun fichier");
-    if (f.existsAsFile())
+    const bool araLoaded = session.getAraSourceId() != 0 && session.getLength() > 0;
+    if (araLoaded)
+    {
+        const int secs = (int) ((double) session.getLength() / sr);
+        chipText = session.getDisplayName() + juce::String (juce::CharPointer_UTF8 (" · ")) + juce::String (secs / 60) + ":" + juce::String (secs % 60).paddedLeft ('0', 2);
+    }
+    else if (f.existsAsFile())
     {
         const int secs = (int) ((double) session.getLength() / sr);
  chipText = (session.isFromCapture() ? juce::String::fromUTF8 ("Piste capturée") : f.getFileName()) + juce::String (juce::CharPointer_UTF8 (" · ")) + juce::String (secs / 60) + ":" + juce::String (secs % 60).paddedLeft ('0', 2);
     }
-    g.setColour (f.existsAsFile() ? text : muted);
+    g.setColour (f.existsAsFile() || araLoaded ? text : muted);
     g.setFont (mono (12.0f));
     g.drawFittedText (chipText, chip.reduced (10.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 
@@ -813,7 +832,9 @@ void SolfaEditor::paint (juce::Graphics& g)
     }
     g.setColour (muted);
     g.setFont (mono (11.0f));
-    g.drawText (processor.isStandalone() ? "AUTONOME" : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN")),
+    g.drawText (processor.isStandalone() ? "AUTONOME"
+                : processor.isUsingAra() ? juce::String ("PLUGIN · ARA")
+                : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN")),
                 ft, juce::Justification::centredRight);
 }
 
@@ -825,6 +846,14 @@ void SolfaEditor::timerCallback()
     lastTick = now;
 
     const auto st = session.getState();
+    const bool ara = processor.isUsingAra();
+    if (ara != empty.araMode)
+    {
+        empty.araMode = ara;
+        captureBtn.setVisible (! ara && ! processor.isStandalone());
+        openBtn.setVisible (! ara);
+        resized();
+    }
     const bool capturing = session.isCaptureArmed();
     const bool ready = st == Session::State::ready && ! capturing;
     empty.setVisible (! ready);
@@ -1095,6 +1124,8 @@ bool SolfaEditor::keyPressed (const juce::KeyPress& k)
 //==============================================================================
 void SolfaEditor::openFile (const juce::File& f)
 {
+    if (processor.isUsingAra())
+        return;
     juce::String err;
     session.playing = false;
     roll.clearSelection();
@@ -1128,7 +1159,8 @@ void SolfaEditor::chooseExport()
         static const char* ext[] = { "", "wav", "aiff", "flac", "ogg" };
         const juce::String fmt = ext[r];
         auto src = session.getFile();
-        auto def = src.getSiblingFile (src.getFileNameWithoutExtension() + "_solfa." + fmt);
+        auto def = src.existsAsFile() ? src.getSiblingFile (src.getFileNameWithoutExtension() + "_solfa." + fmt)
+                                      : Session::exportsFolder().getChildFile (juce::File::createLegalFileName (session.getDisplayName()) + "_solfa." + fmt);
         chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("Enregistrer la version corrigée"), def, "*." + fmt);
         chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
                               [this, fmt] (const juce::FileChooser& fc)
@@ -1153,6 +1185,8 @@ void SolfaEditor::showError (const juce::String& msg)
 
 bool SolfaEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
+    if (processor.isUsingAra())
+        return false; // en ARA, l'audio vient de l'objet du DAW
     for (auto& f : files)
         if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;ogg;mp3"))
             return true;

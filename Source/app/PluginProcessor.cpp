@@ -31,6 +31,72 @@ void SolfaProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     session.setProcessingSampleRate (sampleRate);
     session.prepareRealtime (sampleRate, samplesPerBlock);
+   #if JucePlugin_Enable_ARA
+    prepareToPlayForARA (sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
+    if (isBoundToARA())
+    {
+        session.armCapture (false); // en ARA, pas besoin de capture
+        syncAra();
+        startTimer (400); // suit les changements d'objet dans le DAW
+    }
+   #endif
+}
+
+void SolfaProcessor::releaseResources()
+{
+   #if JucePlugin_Enable_ARA
+    releaseResourcesForARA();
+   #endif
+}
+
+double SolfaProcessor::getTailLengthSeconds() const
+{
+    double tail = 0.0;
+   #if JucePlugin_Enable_ARA
+    getTailLengthSecondsForARA (tail);
+   #endif
+    return tail;
+}
+
+bool SolfaProcessor::isUsingAra() const noexcept
+{
+   #if JucePlugin_Enable_ARA
+    return isBoundToARA() && isPlaybackRenderer();
+   #else
+    return false;
+   #endif
+}
+
+void SolfaProcessor::syncAra()
+{
+   #if JucePlugin_Enable_ARA
+    if (! juce::MessageManager::existsAndIsCurrentThread() || ! isUsingAra())
+        return;
+    auto* renderer = getPlaybackRenderer<SolfaPlaybackRenderer>();
+    if (renderer == nullptr)
+        return;
+    // Le premier objet audio branché sur Solfa (Solfa travaille sur une voix à la fois)
+    for (auto* region : renderer->getPlaybackRegions())
+    {
+        auto* source = region->getAudioModification()->getAudioSource();
+        if (source == nullptr || ! source->isSampleAccessEnabled())
+            continue;
+        const auto id = reinterpret_cast<uintptr_t> (source);
+        // Début de la source sur la timeline : les fichiers glissés vers le DAW tombent pile
+        const double sr = getSampleRate() > 0.0 ? getSampleRate() : session.getSampleRate();
+        const double t0 = region->getStartInPlaybackTime() - region->getStartInAudioModificationTime();
+        if (std::isfinite (t0) && sr > 0.0)
+            session.setContentStart ((int64_t) std::llround (t0 * sr));
+        if (id == session.getAraSourceId())
+            return;
+        juce::String name = juce::String::fromUTF8 (source->getName() != nullptr ? source->getName() : "");
+        if (name.isEmpty()) name = juce::String::fromUTF8 ("Objet du DAW");
+        const auto keepStart = session.getContentStart();
+        session.loadFromReader (std::make_unique<juce::ARAAudioSourceReader> (source), name, id);
+        session.setContentStart (keepStart);
+        return;
+    }
+   #endif
 }
 
 void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -46,6 +112,34 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         session.renderExtras (buffer, n); // aperçu de note + piano de référence
         return;
     }
+
+   #if JucePlugin_Enable_ARA
+    // ---- Extension ARA : Solfa joue lui-même l'objet audio du DAW -----------
+    if (isUsingAra())
+    {
+        if (auto* renderer = getPlaybackRenderer<SolfaPlaybackRenderer>())
+        {
+            juce::AudioPlayHead::PositionInfo info;
+            if (auto* ph = getPlayHead())
+                if (auto p = ph->getPosition())
+                    info = *p;
+            if (auto bpm = info.getBpm())
+                session.hostBpm = *bpm;
+            if (info.getIsPlaying())
+                session.playing = false;
+            renderer->render (buffer, session, info);
+            // DAW à l'arrêt : le bouton Lecture de Solfa reste utilisable
+            if (! info.getIsPlaying() && session.playing.load() && session.getState() == solfa::Session::State::ready)
+                session.renderPlayback (buffer, n);
+        }
+        else
+        {
+            buffer.clear();
+        }
+        session.renderExtras (buffer, n);
+        return;
+    }
+   #endif
 
     // ---- Plugin : position et état du transport du DAW ---------------------
     bool hostPlaying = false;

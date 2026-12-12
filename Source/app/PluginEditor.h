@@ -35,6 +35,7 @@ public:
     juce::TextButton openButton { "Ouvrir un fichier audio" };
     bool dragHover = false;
     bool pluginMode = false;
+    bool araMode = false;
     float time = 0.0f, fade = 0.0f;
 private:
     solfa::Session& session;

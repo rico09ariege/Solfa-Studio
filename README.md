@@ -10,7 +10,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.1
+## Ce que fait la version 0.2
 
 - Ouverture d'un fichier **WAV, AIFF, FLAC, OGG ou MP3** (bouton ou glisser-déposer)
 - **Analyse automatique** des notes (voix ou instrument monophonique)
@@ -29,6 +29,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - **Générateur de chœurs** (onglet *Chœur*) : tierce ↑, quinte ↑, tierce ↓, octave ↑, empilables pour un accord complet. Les voix suivent la gamme, ont chacune un timbre, un petit retard et une place stéréo différents (comme de vrais choristes), et n'apparaissent que pendant les notes (pas de respirations doublées). Chaque voix a son **volume** et sa **place gauche/droite** réglables. Elles s'affichent en violet dans le piano-roll
 - **Glisser vers le DAW** : trois cartes — *Voix corrigée*, *Notes MIDI* et *Chœur*, à attraper à la souris. Lâche-les dans ton DAW : une nouvelle piste est créée. Le fichier démarre au tout début du projet (avec du silence avant la zone choisie) : dépose-le au début de la timeline, il tombe pile en face de l'original. Les fichiers sont rangés dans `Documents/Solfa Studio/Exports`
 - Dans un DAW : **capture de la piste** — insère Solfa en premier effet de ta piste, lance la lecture du passage, arrête : Solfa analyse aussitôt. Ensuite, la version corrigée est jouée à sa place sur la timeline, et les corrections sont **sauvegardées avec le projet** (l'audio capturé est rangé dans `Documents/Solfa Studio/Captures`)
+- **Extension ARA2** (nouveau en 0.2) : dans un DAW compatible ARA (REAPER, Cubase, Studio One, Logic…), Solfa lit **directement l'objet audio** de ta piste, sans capture. Les notes apparaissent tout de suite, et la version corrigée est jouée à la place de l'objet, même si tu le déplaces sur la timeline. Si le DAW ne gère pas ARA, la capture reste disponible
 - Interface animée en douceur : zoom, défilement, déplacement des notes, sélection, tête de lecture fluide
 
 Le changement de hauteur conserve les formants (le timbre) et ne recalcule que les zones modifiées : le reste de l'audio reste **intact, bit pour bit**.
@@ -36,8 +37,10 @@ Le changement de hauteur conserve les formants (le timbre) et ne recalcule que l
 ### Limites connues (honnêtement)
 
 - Une seule voix à la fois (monophonique). Les accords ne sont pas séparés.
-- En plugin, il faut « capturer » le passage en le lisant une fois (comme le mode Transfert de Melodyne). L'intégration directe sans capture (ARA) est prévue.
-- Si ta piste contient un plugin ARA (Melodyne…), REAPER impose qu'il soit le premier effet : retire-le ou place Solfa après.
+- En ARA, Solfa travaille sur **un seul objet audio par piste** (le premier qu'il reçoit). Pour une autre prise, mets-la sur sa propre piste avec son propre Solfa.
+- En ARA, Solfa ne gère pas encore l'étirement du temps (time-stretch) fait par le DAW sur l'objet.
+- Un seul plugin ARA par piste : si ta piste contient Melodyne, retire-le pour utiliser Solfa en ARA. Dans REAPER, un plugin ARA doit être le **premier effet** de la piste.
+- Sans ARA (DAW non compatible), il faut « capturer » le passage en le lisant une fois (comme le mode Transfert de Melodyne).
 - Pas d'export MP3 (l'import MP3 fonctionne).
 - Les installateurs ne sont pas signés : Windows et macOS afficheront un avertissement au premier lancement.
 
@@ -62,7 +65,7 @@ Télécharge l'installateur dans l'onglet **Releases** (ou dans le dernier passa
 - **Windows** : `SolfaStudio-…-Windows-Setup.exe` — installe le logiciel et le plugin VST3 dans `C:\Program Files\Common Files\VST3`. Si Windows affiche « Windows a protégé votre ordinateur », clique sur *Informations complémentaires* puis *Exécuter quand même*.
 - **macOS** : `SolfaStudio-…-macOS.pkg` — installe le logiciel, le VST3 et l'AU. Si macOS bloque l'ouverture : clic droit sur le fichier → *Ouvrir*.
 
-Ensuite, dans REAPER : *Options → Preferences → Plug-ins → VST → Re-scan*, puis ajoute **Solfa Studio** sur ta piste.
+Ensuite, dans REAPER : *Options → Preferences → Plug-ins → VST → Re-scan*, puis ajoute **Solfa Studio (VST3)** en **premier effet** de ta piste. REAPER le branche automatiquement en ARA : en bas à droite de Solfa, tu vois **PLUGIN · ARA**.
 
 ## Compiler soi-même
 
@@ -74,7 +77,7 @@ cmake --build build --config Release
 ./build/solfa_tests   # tests du moteur audio
 ```
 
-Les dépendances (JUCE 8, Signalsmith Stretch) sont téléchargées automatiquement, à des versions épinglées.
+Les dépendances (JUCE 8, Signalsmith Stretch, ARA SDK 2.2.0) sont téléchargées automatiquement, à des versions épinglées. Pour compiler sans ARA : `-DSOLFA_ARA=OFF`.
 
 ## Sécurité
 

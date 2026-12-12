@@ -31,6 +31,12 @@ public:
     /** Charge un fichier (en arrière-plan). Renvoie false si refusé d'emblée. */
     bool loadFile (const juce::File& file, juce::String& errorOut, bool keepContentInfo = false);
     void setProcessingSampleRate (double sr);
+    /** Charge l'audio d'une source ARA (lu en arrière-plan). sourceId identifie la source. */
+    void loadFromReader (std::unique_ptr<juce::AudioFormatReader> reader, const juce::String& name, uintptr_t sourceId);
+    uintptr_t getAraSourceId() const noexcept { return araSourceId.load(); }
+    juce::String getDisplayName() const;
+    /** Thread audio (ARA) : copie la version de Solfa pour les échantillons [sourceStart, +n) de la source. */
+    bool renderSourceRange (juce::AudioBuffer<float>& buffer, int startInBuffer, int numSamples, int64_t sourceStart) noexcept;
 
     State getState() const noexcept { return state.load(); }
     float getProgress() const noexcept { return progress.load(); }
@@ -88,6 +94,8 @@ public:
     /** Thread audio : remplace l'entrée par la version de Solfa, calée sur la timeline. */
     void renderHostPlayback (juce::AudioBuffer<float>& buffer, int numSamples, int64_t hostPos) noexcept;
     int64_t getContentStart() const noexcept { return contentStart.load(); }
+    /** ARA : position du début de la source sur la timeline du projet (pour caler les exports). */
+    void setContentStart (int64_t s) noexcept { contentStart = std::max<int64_t> (0, s); }
     bool isFromCapture() const noexcept { return fromCapture.load(); }
     /** La dernière capture ne contenait aucune note (Solfa s'est remis en attente). */
     std::atomic<bool> lastCaptureEmpty { false };
@@ -147,6 +155,12 @@ public:
 private:
     void run() override;
     void doLoad (const juce::File& f);
+    void doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, const juce::File& f);
+    std::unique_ptr<juce::AudioFormatReader> pendingReader;
+    juce::String pendingReaderName, araName;
+    uintptr_t pendingReaderId = 0;
+    std::atomic<bool> readerRequested { false };
+    std::atomic<uintptr_t> araSourceId { 0 };
     void doRender();
     void applyPendingEdits();
 

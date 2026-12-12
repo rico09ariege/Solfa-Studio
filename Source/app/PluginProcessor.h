@@ -3,16 +3,21 @@
 #pragma once
 
 #include "Session.h"
+#include "AraSupport.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 class SolfaProcessor : public juce::AudioProcessor
+                     #if JucePlugin_Enable_ARA
+                      , public juce::AudioProcessorARAExtension
+                     #endif
+                      , private juce::Timer
 {
 public:
     SolfaProcessor();
     ~SolfaProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
@@ -22,7 +27,7 @@ public:
     const juce::String getName() const override { return "Solfa Studio"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override;
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -39,7 +44,14 @@ public:
     /** Dans un DAW : la lecture de Solfa suit la tête de lecture du projet. */
     std::atomic<bool> followHost { true };
 
+    /** Vrai quand le DAW a branché Solfa en extension ARA (lecture directe de l'objet audio). */
+    bool isUsingAra() const noexcept;
+
+    /** Fil principal : charge dans Solfa l'objet audio ARA s'il a changé. */
+    void syncAra();
+
 private:
+    void timerCallback() override { syncAra(); }
     static BusesProperties makeBuses();
     solfa::Session session;
     bool hostWasPlaying = false;

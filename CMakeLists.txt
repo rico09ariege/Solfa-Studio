@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(SolfaStudio VERSION 0.1.0 LANGUAGES C CXX)
+project(SolfaStudio VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +53,22 @@ if(SOLFA_BUILD_PLUGIN)
         GIT_SHALLOW    ON)
     FetchContent_MakeAvailable(JUCE)
 
+    # ---- Extension ARA2 (Celemony ARA SDK, licence Apache 2.0) -------------
+    option(SOLFA_ARA "Activer l'extension ARA2 (lecture directe des objets du DAW)" ON)
+    if(SOLFA_ARA)
+        FetchContent_Declare(ara_sdk
+            GIT_REPOSITORY https://github.com/Celemony/ARA_SDK.git
+            GIT_TAG        e723ce48a917b1ce2d7851c78e468f36b51ea151 # releases/2.2.0
+            GIT_SUBMODULES ARA_API ARA_Library
+            GIT_SUBMODULES_RECURSE OFF)
+        FetchContent_GetProperties(ara_sdk)
+        if(NOT ara_sdk_POPULATED)
+            FetchContent_Populate(ara_sdk)
+        endif()
+        juce_set_ara_sdk_path("${ara_sdk_SOURCE_DIR}")
+        set(SOLFA_ARA_ARGS IS_ARA_EFFECT TRUE)
+    endif()
+
     set(SOLFA_FORMATS VST3 Standalone)
     if(APPLE)
         list(APPEND SOLFA_FORMATS AU)
@@ -74,7 +90,8 @@ if(SOLFA_BUILD_PLUGIN)
         VST3_CATEGORIES Fx Pitch Shift
         AU_MAIN_TYPE kAudioUnitType_Effect
         MICROPHONE_PERMISSION_ENABLED FALSE
-        DESCRIPTION "Editeur de notes : chaque note a sa juste place")
+        DESCRIPTION "Editeur de notes : chaque note a sa juste place"
+        ${SOLFA_ARA_ARGS})
 
     juce_add_binary_data(SolfaAssets SOURCES
         Resources/Fonts/SpaceGrotesk-Variable.ttf
@@ -85,7 +102,8 @@ if(SOLFA_BUILD_PLUGIN)
         Source/app/PluginEditor.cpp
         Source/app/Session.cpp
         Source/app/PianoRoll.cpp
-        Source/app/Theme.cpp)
+        Source/app/Theme.cpp
+        Source/app/AraSupport.cpp)
     target_include_directories(SolfaStudio PRIVATE Source/app)
 
     target_compile_definitions(SolfaStudio PUBLIC
@@ -114,6 +132,10 @@ if(SOLFA_BUILD_PLUGIN)
     if(SOLFA_DEV_HOOKS)
         # Test d'intégration : faux DAW qui joue une piste à travers le plugin
         add_executable(solfa_host_test Tests/HostTest.cpp)
+        if(SOLFA_ARA)
+            target_sources(solfa_host_test PRIVATE Tests/AraLink.cpp)
+            target_link_libraries(solfa_host_test PRIVATE juce_ara_sdk)
+        endif()
         target_include_directories(solfa_host_test PRIVATE Source/app)
         target_link_libraries(solfa_host_test PRIVATE SolfaStudio solfa_core juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp)
         target_compile_definitions(solfa_host_test PRIVATE $<TARGET_PROPERTY:SolfaStudio,COMPILE_DEFINITIONS>)

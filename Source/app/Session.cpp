@@ -257,6 +257,29 @@ void Session::run()
         if (threadShouldExit())
             break;
 
+        if (readerRequested.exchange (false))
+        {
+            std::unique_ptr<juce::AudioFormatReader> r;
+            juce::String name;
+            uintptr_t id = 0;
+            {
+                std::lock_guard<std::mutex> l (dataMutex);
+                r = std::move (pendingReader);
+                name = pendingReaderName;
+                id = pendingReaderId;
+                araName = name;
+            }
+            {
+                // L'ancien audio ne doit jamais être joué à la place du nouvel objet
+                const juce::SpinLock::ScopedLockType sl (playLock);
+                playOriginal.reset();
+                playEdited.reset();
+                playChoir.reset();
+            }
+            araSourceId = id;
+            doLoadReader (std::move (r), juce::File());
+        }
+
         if (loadRequested.exchange (false))
         {
             juce::File f;
@@ -284,15 +307,56 @@ void Session::run()
 
 void Session::doLoad (const juce::File& f)
 {
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+    if (reader == nullptr)
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        lastError = juce::String::fromUTF8 ("ce fichier audio n'a pas pu être lu.");
+        state = State::error;
+        return;
+    }
+    araSourceId = 0;
+    doLoadReader (std::move (reader), f);
+}
+
+void Session::loadFromReader (std::unique_ptr<juce::AudioFormatReader> reader, const juce::String& name, uintptr_t sourceId)
+{
+    if (reader == nullptr) return;
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        // Nouvel objet du DAW : les retouches de l'ancien ne s'appliquent pas
+        if (araSourceId.load() != 0 && araSourceId.load() != sourceId)
+            pendingEdits.clear();
+        pendingReader = std::move (reader);
+        pendingReaderName = name;
+        pendingReaderId = sourceId;
+    }
+    armCapture (false);
+    contentStart = 0;
+    fromCapture = false;
+    state = State::loading;
+    progress = 0.0f;
+    readerRequested = true;
+    notify();
+}
+
+juce::String Session::getDisplayName() const
+{
+    std::lock_guard<std::mutex> l (dataMutex);
+    if (araSourceId.load() != 0) return araName;
+    if (fromCapture.load()) return juce::String::fromUTF8 ("Piste capturée");
+    return currentFile.getFileName();
+}
+
+void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, const juce::File& f)
+{
     auto fail = [this] (const juce::String& msg)
     {
         std::lock_guard<std::mutex> l (dataMutex);
         lastError = msg;
         state = State::error;
     };
-
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
-    if (reader == nullptr)                              return fail (juce::String::fromUTF8 ("ce fichier audio n'a pas pu être lu."));
+    if (reader == nullptr)                              return fail (juce::String::fromUTF8 ("audio illisible."));
     if (reader->sampleRate < 8000 || reader->sampleRate > 384000) return fail (juce::String::fromUTF8 ("fréquence d'échantillonnage non prise en charge."));
     if (reader->lengthInSamples <= 0)                    return fail ("fichier audio vide.");
     if ((double) reader->lengthInSamples / reader->sampleRate > kMaxSeconds) return fail ("fichier trop long (30 minutes maximum).");
@@ -301,7 +365,7 @@ void Session::doLoad (const juce::File& f)
     const auto inLen = (int) reader->lengthInSamples;
     juce::AudioBuffer<float> raw (chans, inLen);
     if (! reader->read (&raw, 0, inLen, 0, true, chans > 1))
-        return fail ("lecture du fichier interrompue.");
+        return fail (juce::String::fromUTF8 ("lecture de l'audio interrompue."));
 
     // Rééchantillonnage vers la fréquence du moteur audio
     const double outSr = sampleRate.load();
@@ -323,6 +387,15 @@ void Session::doLoad (const juce::File& f)
         }
     }
 
+    // L'audio d'origine est jouable tout de suite, pendant l'analyse
+    length = outLen;
+    {
+        const juce::SpinLock::ScopedLockType sl (playLock);
+        playOriginal = data;
+        playEdited = data;
+        playChoir.reset();
+    }
+
     // Analyse sur le mélange mono
     state = State::analysing;
     std::vector<float> mono ((size_t) outLen, 0.0f);
@@ -335,9 +408,9 @@ void Session::doLoad (const juce::File& f)
     auto newFrames = PitchAnalyzer::analyze (mono.data(), outLen, outSr, as, [this] (float p)
     {
         progress = p;
-        return ! threadShouldExit() && ! loadRequested.load();
+        return ! threadShouldExit() && ! loadRequested.load() && ! readerRequested.load();
     });
-    if (threadShouldExit() || loadRequested.load())
+    if (threadShouldExit() || loadRequested.load() || readerRequested.load())
         return;
     auto newNotes = NoteSegmenter::segment (newFrames, outSr, as.hopSamples);
 
@@ -833,6 +906,46 @@ void Session::renderHostPlayback (juce::AudioBuffer<float>& buffer, int numSampl
     }
 }
 
+bool Session::renderSourceRange (juce::AudioBuffer<float>& buffer, int startInBuffer, int numSamples, int64_t sourceStart) noexcept
+{
+    const juce::SpinLock::ScopedTryLockType sl (playLock);
+    if (! sl.isLocked())
+        return false;
+    const AudioData* d = listenEdited.load() ? playEdited.get() : playOriginal.get();
+    if (d == nullptr) return false;
+    const AudioData* choir = playChoir.get();
+    const bool choirOn = choir != nullptr && choirListen.load() && listenEdited.load();
+    float cgl[4] {}, cgr[4] {};
+    if (choirOn)
+        for (int k = 0; k < std::min (4, choir->numChannels()); ++k)
+        {
+            const int b = choirChanBit[(size_t) k];
+            const float g = choirLevel.load() * voiceGain[(size_t) b].load(), p = voicePan[(size_t) b].load();
+            cgl[k] = g * std::sqrt (0.5f * (1.0f - p));
+            cgr[k] = g * std::sqrt (0.5f * (1.0f + p));
+        }
+    const int64_t len = d->length();
+    const int outCh = buffer.getNumChannels();
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const int64_t p = sourceStart + i;
+        for (int c = 0; c < outCh; ++c)
+        {
+            float v = 0.0f;
+            if (p >= 0 && p < len)
+            {
+                v = d->channels[(size_t) std::min (c, d->numChannels() - 1)][(size_t) p];
+                if (choirOn && p < choir->length())
+                    for (int k = 0; k < choir->numChannels(); ++k)
+                        v += choir->channels[(size_t) k][(size_t) p] * (c == 0 ? cgl[k] : cgr[k]);
+            }
+            buffer.setSample (c, startInBuffer + i, v);
+        }
+    }
+    playhead = sourceStart + numSamples;
+    return true;
+}
+
 //==============================================================================
 bool Session::exportTo (const juce::File& dest, const juce::String& format, juce::String& err, bool selectionOnly)
 {
@@ -963,6 +1076,7 @@ juce::ValueTree Session::toState() const
     t.setProperty ("file", currentFile.getFullPathName(), nullptr);
     t.setProperty ("contentStart", (double) contentStart.load() / sampleRate.load(), nullptr);
     t.setProperty ("fromCapture", fromCapture.load(), nullptr);
+    t.setProperty ("ara", araSourceId.load() != 0, nullptr);
     t.setProperty ("keyTonic", keyTonic.load(), nullptr);
     t.setProperty ("keyMinor", keyMinor.load(), nullptr);
     t.setProperty ("keyAuto", keyAuto.load(), nullptr);
