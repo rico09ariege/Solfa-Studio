@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "NoteSegmenter.h"
+#include "NoteTracker.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,9 +32,22 @@ float NoteSegmenter::robustCenter (const std::vector<PitchFrame>& frames, int fi
     return median (vals);
 }
 
-std::vector<Note> NoteSegmenter::segment (const std::vector<PitchFrame>& framesIn,
+std::vector<Note> NoteSegmenter::segment (const std::vector<PitchFrame>& frames,
                                           double sampleRate, int hop,
                                           const SegmenterSettings& s)
+{
+    if (s.hmmTracker)
+    {
+        NoteTrackerSettings ts;
+        ts.minNoteSeconds = std::max (s.minNoteSeconds, 0.05);
+        return NoteTracker::track (frames, sampleRate, hop, ts);
+    }
+    return segmentSimple (frames, sampleRate, hop, s);
+}
+
+std::vector<Note> NoteSegmenter::segmentSimple (const std::vector<PitchFrame>& framesIn,
+                                                double sampleRate, int hop,
+                                                const SegmenterSettings& s)
 {
     std::vector<Note> notes;
     if (framesIn.empty() || sampleRate <= 0.0 || hop <= 0)

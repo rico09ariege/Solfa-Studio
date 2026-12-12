@@ -15,6 +15,7 @@ struct SegmenterSettings
     int maxGapFrames = 3;          // trous non voisés tolérés dans une note
     double minNoteSeconds = 0.045; // notes plus courtes : ignorées
     float onsetDb = 7.0f;          // remontée de niveau = nouvelle attaque
+    bool hmmTracker = true;        // suivi des notes par modèle de Markov (NoteTracker) ; false = ancienne méthode
 };
 
 class NoteSegmenter
@@ -23,6 +24,11 @@ public:
     static std::vector<Note> segment (const std::vector<PitchFrame>& frames,
                                       double sampleRate, int hopSamples,
                                       const SegmenterSettings& settings = {});
+
+    /** Ancienne méthode (règles simples), gardée pour comparaison et en secours. */
+    static std::vector<Note> segmentSimple (const std::vector<PitchFrame>& frames,
+                                            double sampleRate, int hopSamples,
+                                            const SegmenterSettings& settings = {});
 
     /** Hauteur perçue d'une note : médiane de la partie centrale (ignore attaque et relâche). */
     static float robustCenter (const std::vector<PitchFrame>& frames, int first, int last);

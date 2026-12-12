@@ -171,6 +171,12 @@ std::vector<PitchFrame> PitchAnalyzer::analyze (const float* x, int64_t numSampl
         }
 
         fr.confidence = (float) std::clamp (1.0 - cm[(size_t) best], 0.0, 1.0);
+        if (tauF > 0.0)
+        {
+            const double fc = sampleRate / tauF;
+            if (fc >= s.minHz * 0.95 && fc <= s.maxHz * 1.05)
+                fr.candidate = hzToMidi ((float) fc); // indice « faible » pour le suivi des notes
+        }
         if (fr.confidence >= s.minConfidence && tauF > 0.0)
         {
             fr.f0 = (float) (sampleRate / tauF);

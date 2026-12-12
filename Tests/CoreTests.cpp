@@ -9,6 +9,7 @@
 #include "Choir.h"
 #include "Harmonizer.h"
 #include "HarmonyExamples.h"
+#include "SegmentationCases.h"
 
 #include <chrono>
 
@@ -343,6 +344,38 @@ int main()
         else check (false, "vibrato : 2 notes attendues (trouvé " + std::to_string (nn.size()) + ")");
     }
 
+
+
+    // ---- Découpage des notes : cas difficiles (suivi par modèle de Markov) -----
+    std::printf ("\n[Découpage des notes]\n");
+    {
+        int okOld = 0, okNew = 0, total = 0;
+        for (double rate : { 44100.0, 48000.0 })
+            for (const auto& c : segcases::cases())
+            {
+                const auto x = segcases::synthCurve (c.total, rate, c.fn, c.noiseDb);
+                AnalyzerSettings a2;
+                const auto fr = PitchAnalyzer::analyze (x.data(), (int64_t) x.size(), rate, a2);
+                SegmenterSettings simple; simple.hmmTracker = false;
+                const auto oldN = NoteSegmenter::segment (fr, rate, a2.hopSamples, simple);
+                const auto newN = NoteSegmenter::segment (fr, rate, a2.hopSamples);
+                auto good = [&] (const std::vector<Note>& v)
+                {
+                    if (v.size() != c.truth.size()) return false;
+                    for (size_t i = 0; i < v.size(); ++i) if (std::abs (v[i].pitchCenter - c.truth[i]) > 0.3f) return false;
+                    return true;
+                };
+                const bool gn = good (newN);
+                okOld += good (oldN) ? 1 : 0; okNew += gn ? 1 : 0; ++total;
+                std::string got;
+                for (const auto& nt : newN) { char b[16]; std::snprintf (b, sizeof b, "%.2f ", nt.pitchCenter); got += b; }
+                check (gn, c.name + " à " + std::to_string ((int) rate) + " Hz : " + std::to_string (newN.size()) + " note(s) [" + got
+                           + "] pour " + std::to_string (c.truth.size()) + " attendue(s)");
+                check (NoteSegmenter::segment (fr, rate, a2.hopSamples).size() == newN.size(), c.name + " : résultat stable");
+            }
+        std::printf ("    bilan : ancienne méthode %d/%d · suivi par modèle de Markov %d/%d\n", okOld, total, okNew, total);
+        check (okNew > okOld, "le nouveau découpage fait mieux que l'ancien sur les cas difficiles");
+    }
 
     // ---- Harmonisation : voix composées ---------------------------------------
     std::printf ("\n[Harmonisation]\n");

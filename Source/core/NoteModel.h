@@ -18,6 +18,7 @@ struct PitchFrame
     float rms = 0.0f;        // niveau RMS linéaire
     float midi = 0.0f;       // hauteur en demi-tons MIDI (0 si non voisé)
     bool voiced = false;
+    float candidate = 0.0f;  // hauteur la plus probable même si la trame est jugée non voisée (0 = aucune)
 };
 
 /** Une note détectée (un « blob »), avec ses modifications utilisateur. */

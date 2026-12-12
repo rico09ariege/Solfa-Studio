@@ -10,7 +10,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.3
+## Ce que fait la version 0.4
 
 - Ouverture d'un fichier **WAV, AIFF, FLAC, OGG ou MP3** (bouton ou glisser-déposer)
 - **Analyse automatique** des notes (voix ou instrument monophonique)
@@ -26,6 +26,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - Lecture en boucle, annuler / rétablir (Ctrl+Z / Ctrl+Y)
 - **Export** WAV 24 bits, AIFF, FLAC ou OGG
 - **Expression** (onglet *Expression*) : pour les notes sélectionnées, **vibrato** de 0 % (effacé) à 200 % (accentué), et **transition** de franche (attaque nette) à glissée (portamento depuis la note précédente). La courbe cyan montre le résultat en direct
+- **Découpage des notes plus fiable** (nouveau en 0.4) : les notes sont trouvées par un modèle de Markov caché décodé par Viterbi, sur le principe de pYIN / Tony (Queen Mary University of London), réécrit pour Solfa. Un vibrato large, une attaque prise par en dessous, une chute en fin de note ou une hauteur perdue un instant dans le souffle ne coupent plus la note en morceaux ; les notes répétées, les trilles et les ornements restent séparés
 - **Générateur de chœurs** (onglet *Chœur*) : tierce ↑, quinte ↑, tierce ↓, octave ↑, empilables pour un accord complet. Trois **styles** (nouveau en 0.3) :
   - *Pop* et *Choral* **composent** une vraie partie pour chaque voix au lieu de copier la mélodie : Solfa déduit les accords portés par la mélodie, puis choisit la ligne de chaque voix sur toute la phrase (notes de l'accord, notes tenues, mouvements contraires, petits intervalles, pas de quintes parallèles, pas de croisement, tessiture respectée). *Choral* suit des règles de conduite des voix plus strictes ;
   - *Classique* garde l'ancien comportement (chaque note transposée dans la gamme). Les projets créés avant la 0.3 s'ouvrent dans ce style, leur son ne change pas.
