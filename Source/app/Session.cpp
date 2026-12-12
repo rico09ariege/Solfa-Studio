@@ -435,6 +435,19 @@ void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, con
         detectedTonic = k.tonic;
         detectedMinor = k.minor;
         if (keyAuto.load()) { keyTonic = k.tonic; keyMinor = k.minor; }
+        // Zone chantée (+1 s de marge) : sans sélection, la lecture de Solfa reste dedans
+        // au lieu de traverser le silence d'une piste capturée ou d'un long objet
+        if (! newNotes.empty())
+        {
+            const int64_t pad = (int64_t) sampleRate.load();
+            voiceStart = std::max<int64_t> (0, newNotes.front().start - pad);
+            voiceEnd = newNotes.back().end + pad;
+        }
+        else
+        {
+            voiceStart = 0;
+            voiceEnd = -1;
+        }
         frames = std::move (newFrames);
         notes = std::move (newNotes);
         hop = as.hopSamples;
@@ -449,7 +462,7 @@ void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, con
         playOriginal = data;
         playEdited = data;
     }
-    playhead = 0;
+    playhead = voiceStart.load();
     ++notesVersion;
     progress = 1.0f;
     state = State::ready;
@@ -669,10 +682,11 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
     const int64_t len = d->length();
     int64_t pos = playhead.load();
     const bool ranged = hasRange();
-    const int64_t loopStart = ranged ? rangeStart.load() : 0;
-    const int64_t loopEnd = ranged ? std::min (len, rangeEnd.load()) : len;
-    if (ranged && (pos < loopStart || pos >= loopEnd))
-        pos = loopStart; // la lecture reste dans la zone sélectionnée
+    const bool voiced = voiceEnd.load() > voiceStart.load();
+    const int64_t loopStart = ranged ? rangeStart.load() : (voiced ? std::min (len, voiceStart.load()) : 0);
+    const int64_t loopEnd = ranged ? std::min (len, rangeEnd.load()) : (voiced ? std::min (len, voiceEnd.load()) : len);
+    if (pos < loopStart || pos >= loopEnd)
+        pos = loopStart; // la lecture reste dans la zone sélectionnée (ou dans la zone chantée)
     const AudioData* choir = playChoir.get();
     const bool choirOn = choir != nullptr && choirListen.load() && listenEdited.load();
     float cgl[4] {}, cgr[4] {};

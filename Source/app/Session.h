@@ -102,6 +102,8 @@ public:
 
     // ---- Zone de travail (sélection sur la règle) ---------------------------
     std::atomic<int64_t> rangeStart { -1 }, rangeEnd { -1 };
+    /** Zone où il y a des notes (avec marge), en échantillons ; voiceEnd < 0 si aucune note. */
+    std::atomic<int64_t> voiceStart { 0 }, voiceEnd { -1 };
     bool hasRange() const noexcept { return rangeStart.load() >= 0 && rangeEnd.load() > rangeStart.load(); }
 
     // ---- Écoute directe : aperçu d'une note, piano de référence -----------

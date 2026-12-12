@@ -383,7 +383,7 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     openBtn.onClick = [this] { chooseFile(); };
     empty.openButton.onClick = [this] { chooseFile(); };
     playBtn.onClick = [this] { togglePlay(); };
-    stopBtn.onClick = [this] { session.playing = false; session.playhead = 0; roll.repaint(); };
+    stopBtn.onClick = [this] { session.playing = false; session.playhead = session.voiceStart.load(); roll.repaint(); };
     loopBtn.onClick = [this] { session.loop = loopBtn.getToggleState(); };
     undoBtn.onClick = [this] { session.getUndoManager().undo(); };
     redoBtn.onClick = [this] { session.getUndoManager().redo(); };
@@ -832,9 +832,10 @@ void SolfaEditor::paint (juce::Graphics& g)
     }
     g.setColour (muted);
     g.setFont (mono (11.0f));
-    g.drawText (processor.isStandalone() ? "AUTONOME"
-                : processor.isUsingAra() ? juce::String ("PLUGIN · ARA")
-                : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN")),
+    g.drawText ((processor.isStandalone() ? juce::String ("AUTONOME")
+                : processor.isUsingAra() ? juce::String::fromUTF8 ("PLUGIN · ARA")
+                : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN")))
+                + juce::String::fromUTF8 (" · v") + JucePlugin_VersionString,
                 ft, juce::Justification::centredRight);
 }
 
@@ -1113,7 +1114,7 @@ bool SolfaEditor::keyPressed (const juce::KeyPress& k)
     if (k == juce::KeyPress::upKey)                            { nudgeSelection (mods.isAltDown() ? 0.1f : 1.0f); return true; }
     if (k == juce::KeyPress::downKey)                          { nudgeSelection (mods.isAltDown() ? -0.1f : -1.0f); return true; }
     if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { resetSelection(); return true; }
-    if (k == juce::KeyPress::homeKey)                          { session.playhead = 0; return true; }
+    if (k == juce::KeyPress::homeKey)                          { session.playhead = session.voiceStart.load(); return true; }
     if (k == juce::KeyPress::escapeKey)                        { roll.clearSelection(); roll.clearRange(); return true; }
     if (k.getKeyCode() == 'A' && ! cmd)                        { session.listenEdited = ! session.listenEdited.load(); updateAB(); return true; }
     if (k.getKeyCode() == 'Z' && ! cmd)                        { roll.zoomToRange(); return true; }
