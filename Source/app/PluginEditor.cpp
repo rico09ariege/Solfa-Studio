@@ -880,7 +880,8 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         {
             const int t = session.altTonic[(size_t) (id - 3)].load();
             if (t >= 0) { session.keyAuto = false; session.keyTonic = t; session.keyMinor = session.altMinor[(size_t) (id - 3)].load(); }
-            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SolfaEditor> (this)] { if (sp != nullptr) sp->refreshKeyBox(); });
+            juce::Component::SafePointer<SolfaEditor> sp (this); // (écrit ainsi pour le compilateur Microsoft)
+            juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->refreshKeyBox(); });
         }
         else if (id >= 10) { session.keyAuto = false; session.keyTonic = (id - 10) / 2; session.keyMinor = ((id - 10) % 2) == 1; }
         roll.repaint();
@@ -1796,9 +1797,10 @@ void SolfaEditor::toggleFullscreen()
 void SolfaEditor::showShortcuts()
 {
     shortcutPanel = std::make_unique<ShortcutPanel> (shortcuts);
-    shortcutPanel->onClose = [this]
+    juce::Component::SafePointer<SolfaEditor> self (this);
+    shortcutPanel->onClose = [self]
     {
-        juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SolfaEditor> (this)]
+        juce::MessageManager::callAsync ([sp = self]
         {
             if (sp == nullptr) return;
             sp->shortcutPanel.reset();
