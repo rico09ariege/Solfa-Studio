@@ -1017,6 +1017,8 @@ void SolfaEditor::showHelp()
         "Double-clic sur une note : la rendre juste (dans la gamme)\n"
         "C (souris sur la note) ou clic droit : couper la note à cet endroit\n"
         "Clic droit : recoller avec la note voisine\n"
+        "Chœur : glisser une note violette pour l'essayer ailleurs (verrouillée)\n"
+        "Double-clic sur une note violette : la libérer · clic droit : tout libérer\n"
         "Flèches haut / bas : ±1 demi-ton · Alt : ±10 cents\n"
         "Suppr : remettre la note d'origine\n"
         "Clic sur le clavier : note de piano de référence\n"
@@ -1026,7 +1028,7 @@ void SolfaEditor::showHelp()
         "Cartes « Voix corrigée » / « Notes MIDI » : glisse-les dans ton DAW"), juce::dontSendNotification);
     lab->setFont (sans (14.0f));
     lab->setColour (juce::Label::textColourId, text);
-    lab->setSize (470, 290);
+    lab->setSize (490, 326);
     juce::CallOutBox::launchAsynchronously (std::move (lab), helpBtn.getScreenBounds(), nullptr);
 }
 

@@ -212,14 +212,16 @@ namespace
 std::vector<int> searchVoice (const std::vector<LeadNote>& lead, const Key& key, const std::vector<int>& chords,
                               const VoiceRole& role, HarmonyStyle style, const HarmonyWeights& w,
                               const std::vector<std::vector<int>>& others, const std::vector<VoiceRole>& otherRoles,
-                              const std::vector<int>* forced, float* totalCost);
+                              const std::vector<int>* forced, float* totalCost, const std::vector<int>* locked = nullptr);
 }
 
 std::vector<int> harmonizeVoice (const std::vector<LeadNote>& lead, const Key& key, const std::vector<int>& chords,
                                  const VoiceRole& role, HarmonyStyle style, const HarmonyWeights& w,
-                                 const std::vector<std::vector<int>>& others, const std::vector<VoiceRole>& otherRoles)
+                                 const std::vector<std::vector<int>>& others, const std::vector<VoiceRole>& otherRoles,
+                                 const std::vector<int>& locked)
 {
-    return searchVoice (lead, key, chords, role, style, w, others, otherRoles, nullptr, nullptr);
+    return searchVoice (lead, key, chords, role, style, w, others, otherRoles, nullptr, nullptr,
+                        locked.empty() ? nullptr : &locked);
 }
 
 float scoreVoiceLine (const std::vector<LeadNote>& lead, const Key& key, const std::vector<int>& chords,
@@ -237,20 +239,30 @@ namespace
 std::vector<int> searchVoice (const std::vector<LeadNote>& lead, const Key& key, const std::vector<int>& chords,
                               const VoiceRole& role, HarmonyStyle style, const HarmonyWeights& w,
                               const std::vector<std::vector<int>>& others, const std::vector<VoiceRole>& otherRoles,
-                              const std::vector<int>* forced, float* totalCost)
+                              const std::vector<int>* forced, float* totalCost, const std::vector<int>* locked)
 {
     const int n = (int) lead.size();
     std::vector<int> out ((size_t) n, 0);
     if (n == 0) return out;
 
-    if (role.fixedOctave)
+    // Note verrouillée par l'utilisateur : hauteur MIDI imposée (-1 = libre)
+    auto lockAt = [&] (int i) -> int
     {
-        for (int i = 0; i < n; ++i) out[(size_t) i] = lead[(size_t) i].pitch + 12;
-        return out;
-    }
-    if (style == HarmonyStyle::classic)
+        if (locked == nullptr || (size_t) i >= locked->size()) return -1;
+        const int v = (*locked)[(size_t) i];
+        return v >= 0 && v <= 127 ? v : -1;
+    };
+
+    if (role.fixedOctave || style == HarmonyStyle::classic)
     {
-        for (int i = 0; i < n; ++i) out[(size_t) i] = transposeInScale (lead[(size_t) i].pitch, key, role.degreesClassic);
+        // Doublure à l'octave et style classique : note à note, les verrous remplacent simplement la note
+        for (int i = 0; i < n; ++i)
+        {
+            const int l = lockAt (i);
+            out[(size_t) i] = l >= 0 ? l
+                            : role.fixedOctave ? lead[(size_t) i].pitch + 12
+                                               : transposeInScale (lead[(size_t) i].pitch, key, role.degreesClassic);
+        }
         return out;
     }
 
@@ -265,24 +277,32 @@ std::vector<int> searchVoice (const std::vector<LeadNote>& lead, const Key& key,
         const int deg = (size_t) i < chords.size() ? chords[(size_t) i] : -1;
         const auto tones = chordPitchClasses (deg, key);
         const float wt = noteWeight (lead[(size_t) i]);
-        for (int d = role.minInterval; d <= role.maxInterval; ++d)
+        const int lk = forced != nullptr ? -1 : lockAt (i);
+        // Note verrouillée : un seul candidat, le choix de l'utilisateur, même s'il enfreint
+        // une règle (c'est lui qui décide) ; son coût compte pour bien choisir les notes autour.
+        const int dFirst = lk >= 0 ? lk - L : role.minInterval, dLast = lk >= 0 ? lk - L : role.maxInterval;
+        for (int d = dFirst; d <= dLast; ++d)
         {
             const int m = L + d;
-            if (d == 0 || m < kLowest || m > kHighest) continue;     // unisson, tessiture : impossibles
-            if (! allowedPc (pcOf (m), deg, key)) continue;          // hors gamme : impossible
+            if (lk < 0)
+            {
+                if (d == 0 || m < kLowest || m > kHighest) continue;     // unisson, tessiture : impossibles
+                if (! allowedPc (pcOf (m), deg, key)) continue;          // hors gamme : impossible
+            }
             bool clash = false;
             float doubling = 0.0f;
             for (size_t j = 0; j < others.size() && ! clash; ++j)
             {
                 if ((size_t) i >= others[j].size()) continue;
                 const int o = others[j][(size_t) i];
+                if (o < 0) continue;                                 // voix libre ici (verrous seuls)
                 const float ot = j < otherRoles.size() ? otherRoles[j].target : 0.0f;
                 if (m == o) clash = true;                            // deux choristes sur la même note
                 else if (ot < role.target && m < o) clash = true;    // pas de croisement
                 else if (ot > role.target && m > o) clash = true;
                 if (pcOf (m) == pcOf (o)) doubling += w.otherDoubling;
             }
-            if (clash) continue;
+            if (clash && lk < 0) continue;
 
             const int ic = std::abs (d) % 12;
             float c = doubling;
@@ -302,7 +322,7 @@ std::vector<int> searchVoice (const std::vector<LeadNote>& lead, const Key& key,
             else if (! tones.empty() && pcOf (m) != pcOf (L))
             {
                 bool covered = false;
-                for (const auto& o : others) if ((size_t) i < o.size() && pcOf (o[(size_t) i]) == pcOf (m)) covered = true;
+                for (const auto& o : others) if ((size_t) i < o.size() && o[(size_t) i] >= 0 && pcOf (o[(size_t) i]) == pcOf (m)) covered = true;
                 if (! covered) c -= w.completeChord; // l'accord sonne plus complet
             }
             c += w.target * std::abs ((float) d - role.target) * 0.5f;
@@ -431,8 +451,14 @@ std::vector<int> searchVoice (const std::vector<LeadNote>& lead, const Key& key,
 } // namespace
 
 //==============================================================================
-std::vector<std::vector<int>> harmonizeChoir (const std::vector<LeadNote>& lead, const Key& key, int mask, HarmonyStyle style)
+std::vector<std::vector<int>> harmonizeChoir (const std::vector<LeadNote>& lead, const Key& key, int mask, HarmonyStyle style,
+                                              const std::vector<std::vector<int>>& locks)
 {
+    auto locksOf = [&] (int b) -> const std::vector<int>&
+    {
+        static const std::vector<int> none;
+        return (size_t) b < locks.size() && locks[(size_t) b].size() == lead.size() ? locks[(size_t) b] : none;
+    };
     const auto w = HarmonyWeights::forStyle (style);
     const auto chords = style == HarmonyStyle::classic ? std::vector<int>() : inferChords (lead, key, w);
 
@@ -445,7 +471,19 @@ std::vector<std::vector<int>> harmonizeChoir (const std::vector<LeadNote>& lead,
     {
         if (! (mask & (1 << b))) continue;
         const auto role = choirRole (b);
-        lines[(size_t) b] = harmonizeVoice (lead, key, chords, role, style, w, done, doneRoles);
+        // Les notes verrouillées des voix pas encore composées comptent déjà : on ne les croise pas
+        auto ctx = done;
+        auto ctxRoles = doneRoles;
+        bool seen = false;
+        for (int later : order)
+        {
+            if (later == b) { seen = true; continue; }
+            if (! seen || ! (mask & (1 << later)) || choirRole (later).fixedOctave) continue;
+            const auto& lk = locksOf (later);
+            if (std::any_of (lk.begin(), lk.end(), [] (int v) { return v >= 0; }))
+            { ctx.push_back (lk); ctxRoles.push_back (choirRole (later)); }
+        }
+        lines[(size_t) b] = harmonizeVoice (lead, key, chords, role, style, w, ctx, ctxRoles, locksOf (b));
         if (! role.fixedOctave) { done.push_back (lines[(size_t) b]); doneRoles.push_back (role); }
     }
     std::vector<std::vector<int>> out;

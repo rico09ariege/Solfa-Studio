@@ -1,6 +1,8 @@
-// Solfa Studio — test d'intégration : couper / recoller des notes (fin de mot qui tombe)
+// Solfa Studio — test d'intégration : couper / recoller des notes (fin de mot qui tombe),
+// puis déplacer une note du chœur (verrou) et vérifier que le chœur se recompose autour
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "Session.h"
+#include "PianoRoll.h"
 #include "PitchAnalyzer.h"
 #include "NoteSegmenter.h"
 #include <cmath>
@@ -154,6 +156,87 @@ int main()
     check (s.mergeWithNext (1, err), "recollage de la fin avec le Mi");
     waitReady (s);
     check (s.getNotes().size() == 2, "deux notes après recollage");
+
+    // 7. Chœur : déplacer une note à la main (verrou)
+    s.keyAuto = false; s.keyTonic = 0; s.keyMinor = false; // Do majeur
+    s.setChoirStyle (1);                                   // pop : voix composée
+    s.setChoirMask (Session::choirThirdUp);
+    check (waitReady (s), "chœur calculé");
+    const auto free = s.getChoirLines();
+    check (free.lines.size() == 1 && free.lines[0].size() == 2, "une voix de chœur, une note par note chantée");
+    if (free.lines.size() != 1 || free.lines[0].size() != 2) return 1;
+    std::printf ("  chœur libre : %d %d\n", free.lines[0][0], free.lines[0][1]);
+    const int want = free.lines[0][1] != 67 ? 67 : 71;     // Sol (ou Si) au-dessus du Mi
+    check (! s.setChoirLock (0, 9, want), "verrou refusé sur une note qui n'existe pas");
+    check (! s.setChoirLock (7, 1, want), "verrou refusé sur une voix qui n'existe pas");
+    check (s.setChoirLock (0, 1, want), "note du chœur déplacée et verrouillée");
+    check (waitReady (s), "chœur recalculé");
+    auto locked = s.getChoirLines();
+    check (locked.lines.size() == 1 && locked.lines[0][1] == want, "la note verrouillée garde la hauteur choisie");
+    check (! s.setChoirLock (0, 1, want), "le même verrou deux fois : rien ne change");
+    auto outC = dir.getChildFile ("choeur.flac");
+    check (s.exportChoir (outC, err), "export du chœur");
+    const float sung = pitchBetween (outC, 1.0, 1.5);
+    std::printf ("  chœur rendu sur la note verrouillée : %.2f (voulu %d)\n", sung, want);
+    check (std::abs (sung - (float) want) < 0.4f, "le chœur chante bien la note choisie à la main");
+
+    // sauvegarde / rechargement du verrou
+    {
+        Session s3;
+        s3.setProcessingSampleRate (sr);
+        s3.restoreState (s.toState());
+        check (waitReady (s3), "projet avec verrou rechargé");
+        check (s3.getChoirLocks().size() == 1, "le verrou est rechargé avec le projet");
+        const auto l3 = s3.getChoirLines();
+        check (l3.lines.size() == 1 && l3.lines[0].size() == 2 && l3.lines[0][1] == want, "après rechargement, le chœur chante la même note");
+    }
+    // projet abîmé : verrous invalides ignorés
+    {
+        auto bad = s.toState();
+        juce::ValueTree c1 ("CHOIRLOCK"); c1.setProperty ("v", 9, nullptr); c1.setProperty ("t", 1.0, nullptr); c1.setProperty ("p", 60, nullptr);
+        juce::ValueTree c2 ("CHOIRLOCK"); c2.setProperty ("v", 0, nullptr); c2.setProperty ("t", "nan", nullptr); c2.setProperty ("p", 60, nullptr);
+        juce::ValueTree c3 ("CHOIRLOCK"); c3.setProperty ("v", 0, nullptr); c3.setProperty ("t", 0.3, nullptr); c3.setProperty ("p", 900, nullptr);
+        bad.appendChild (c1, nullptr); bad.appendChild (c2, nullptr); bad.appendChild (c3, nullptr);
+        auto xml = bad.createXml();
+        Session s4;
+        s4.setProcessingSampleRate (sr);
+        s4.restoreState (juce::ValueTree::fromXml (*xml)); // comme dans le DAW : relu depuis du XML
+        check (waitReady (s4), "projet abîmé rechargé sans planter");
+        check (s4.getChoirLocks().size() == 1, "seul le verrou valide est gardé (relu depuis le XML)");
+    }
+
+    // annuler / rétablir / libérer
+    s.getUndoManager().undo();
+    waitReady (s);
+    check (s.getChoirLocks().empty() && s.getChoirLines().lines[0] == free.lines[0], "annuler : la note redevient libre, le chœur d'origine revient");
+    s.getUndoManager().redo();
+    waitReady (s);
+    check (s.getChoirLocks().size() == 1 && s.getChoirLines().lines[0][1] == want, "rétablir : la note est de nouveau verrouillée");
+
+    // une coupe garde le verrou sur la partie qui contient le milieu de l'ancienne note
+    check (s.splitNote (1, (int64_t) (1.66 * sr), err), "coupe de la note verrouillée");
+    waitReady (s);
+    const auto per = Session::locksPerNote (s.getChoirLocks(), s.getNotes(), s.getSampleRate());
+    check (per[0].size() == 3 && per[0][1] == want && per[0][2] < 0, "après la coupe, le verrou reste sur la partie tenue");
+    if (auto snap = juce::SystemStats::getEnvironmentVariable ("SOLFA_SNAPSHOT", {}); snap.isNotEmpty())
+    {
+        // Image du piano-roll avec la note du chœur verrouillée (vérification visuelle, hors CI)
+        s.setChoirMask (Session::choirThirdUp | Session::choirThirdDown);
+        waitReady (s);
+        PianoRoll roll (s);
+        roll.setSize (1000, 460);
+        for (int k = 0; k < 120; ++k) { roll.refresh(); roll.tick (1.0f / 60.0f); }
+        roll.fitAll (false);
+        for (int k = 0; k < 60; ++k) roll.tick (1.0f / 60.0f);
+        const auto img = roll.createComponentSnapshot (roll.getLocalBounds(), true, 2.0f);
+        juce::File out (snap);
+        out.deleteFile();
+        juce::FileOutputStream os (out);
+        juce::PNGImageFormat().writeImageToStream (img, os);
+        std::printf ("  image : %s\n", out.getFullPathName().toRawUTF8());
+    }
+    check (s.clearChoirLocks (-1) == 1 && s.getChoirLocks().empty(), "tout libérer");
+    waitReady (s);
 
     std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ÉCHOUENT", failures, failures > 1 ? "s" : "");
     return failures == 0 ? 0 : 1;

@@ -108,6 +108,22 @@ private:
     std::vector<Note> oldN, newN;
 };
 
+// Verrous du chœur (notes déplacées à la main) — annulable
+class Session::ChoirLockAction : public juce::UndoableAction
+{
+public:
+    ChoirLockAction (Session& s, std::vector<ChoirLock> before, std::vector<ChoirLock> after)
+        : session (s), oldL (std::move (before)), newL (std::move (after)) {}
+
+    bool perform() override { session.setChoirLocksNow (newL); return true; }
+    bool undo() override { session.setChoirLocksNow (oldL); return true; }
+    int getSizeInUnits() override { return (int) ((oldL.size() + newL.size()) * sizeof (ChoirLock)) + 16; }
+
+private:
+    Session& session;
+    std::vector<ChoirLock> oldL, newL;
+};
+
 //==============================================================================
 Session::Session() : juce::Thread ("Solfa worker")
 {
@@ -145,6 +161,7 @@ void Session::setProcessingSampleRate (double sr)
                 pendingLayout.clear();
                 for (auto& n : notes) pendingLayout.push_back ({ (double) n.start / oldSr, (double) n.end / oldSr });
             }
+            if (state.load() == State::ready) pendingChoirLocks = choirLocks; // en secondes : indépendant de la fréquence
         }
         juce::String err;
         loadFile (f, err, true);
@@ -353,6 +370,7 @@ void Session::loadFromReader (std::unique_ptr<juce::AudioFormatReader> reader, c
         {
             pendingEdits.clear();
             pendingLayout.clear();
+            pendingChoirLocks.clear();
         }
         pendingReader = std::move (reader);
         pendingReaderName = name;
@@ -493,6 +511,10 @@ void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, con
         }
         frames = std::move (newFrames);
         notes = std::move (newNotes);
+        // Verrous du chœur : ceux du projet rechargé, sinon aucun (nouvelle prise)
+        choirLocks = std::move (pendingChoirLocks);
+        pendingChoirLocks.clear();
+        ++choirLocksVersion;
         ++analysisId;
         hop = as.hopSamples;
         currentFile = f;
@@ -550,7 +572,12 @@ void Session::doRender()
         Key key; key.tonic = keyTonic.load(); key.minor = keyMinor.load();
         const int style = choirStyle.load();
         // Lignes composées sur toute la phrase (ou transposition note à note en style classique)
-        auto lines = computeChoirLines (snapshot, src->sampleRate, key, mask, style);
+        std::vector<std::vector<int>> locks;
+        {
+            std::lock_guard<std::mutex> l (dataMutex);
+            locks = locksPerNote (choirLocks, snapshot, src->sampleRate);
+        }
+        auto lines = computeChoirLines (snapshot, src->sampleRate, key, mask, style, locks);
         auto add = [&] (int bit, int deg, float formant, float delay)
         {
             ChoirVoice v; v.degrees = deg; v.formantSemis = formant; v.delayMs = delay; v.gain = 1.0f;
@@ -567,6 +594,7 @@ void Session::doRender()
             std::lock_guard<std::mutex> l (dataMutex);
             lastChoirLines = { lines, mask, snapshot.size(), style };
         }
+        ++choirLinesVersion;
         choir = std::make_shared<AudioData>();
         renderChoir (*src, snapshot, frameSnap, key, voices, *choir,
                      [this] { return renderRequested.load() || threadShouldExit(); });
@@ -594,14 +622,106 @@ Session::ChoirLines Session::getChoirLines() const
 }
 
 std::vector<std::vector<int>> Session::computeChoirLines (const std::vector<Note>& notes, double sampleRate,
-                                                          const Key& key, int mask, int style)
+                                                          const Key& key, int mask, int style,
+                                                          const std::vector<std::vector<int>>& locks)
 {
     std::vector<LeadNote> lead;
     lead.reserve (notes.size());
     const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     for (const auto& n : notes)
         lead.push_back ({ (int) std::lround (n.editedPitch()), (double) n.start / sr, (double) n.end / sr, n.level });
-    return harmonizeChoir (lead, key, mask & 15, (HarmonyStyle) juce::jlimit (0, 2, style));
+    return harmonizeChoir (lead, key, mask & 15, (HarmonyStyle) juce::jlimit (0, 2, style), locks);
+}
+
+std::vector<std::vector<int>> Session::locksPerNote (const std::vector<ChoirLock>& locks, const std::vector<Note>& notes,
+                                                     double sampleRate)
+{
+    std::vector<std::vector<int>> out (4, std::vector<int> (notes.size(), -1));
+    if (notes.empty() || locks.empty()) return out;
+    const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+    for (const auto& k : locks)
+    {
+        if (k.voice < 0 || k.voice > 3 || k.pitch < 0 || k.pitch > 127 || ! std::isfinite (k.at)) continue;
+        const auto t = (int64_t) std::llround (k.at * sr);
+        // note qui contient cet instant (les notes sont triées dans le temps)
+        auto it = std::upper_bound (notes.begin(), notes.end(), t, [] (int64_t v, const Note& n) { return v < n.start; });
+        if (it == notes.begin()) continue;
+        --it;
+        if (t >= it->end) continue; // la note a disparu (coupe, nouvelle analyse) : verrou en sommeil
+        out[(size_t) k.voice][(size_t) (it - notes.begin())] = k.pitch;
+    }
+    return out;
+}
+
+std::vector<Session::ChoirLock> Session::getChoirLocks() const
+{
+    std::lock_guard<std::mutex> l (dataMutex);
+    return choirLocks;
+}
+
+void Session::setChoirLocksNow (std::vector<ChoirLock> locks)
+{
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        choirLocks = std::move (locks);
+    }
+    ++choirLocksVersion;
+    requestRender();
+}
+
+bool Session::setChoirLock (int voice, int noteIndex, int pitch)
+{
+    if (voice < 0 || voice > 3) return false;
+    std::vector<ChoirLock> before, after;
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        if (noteIndex < 0 || noteIndex >= (int) notes.size()) return false;
+        const auto& n = notes[(size_t) noteIndex];
+        const double sr = sampleRate.load();
+        before = choirLocks;
+        // un seul verrou par note et par voix : on retire ceux qui tombent dans cette note
+        for (const auto& k : choirLocks)
+        {
+            const auto t = (int64_t) std::llround (k.at * sr);
+            if (k.voice == voice && t >= n.start && t < n.end) continue;
+            after.push_back (k);
+        }
+        if (pitch >= 0)
+        {
+            // la voix reste à deux octaves au plus de la mélodie, dans une tessiture humaine
+            const int lead = (int) std::lround (n.editedPitch());
+            pitch = juce::jlimit (std::max (24, lead - 24), std::min (108, lead + 24), pitch);
+            if (after.size() >= kMaxChoirLocks) return false;
+            after.push_back ({ voice, (double) (n.start + n.end) * 0.5 / sr, pitch });
+        }
+        if (after.size() == before.size())
+        {
+            bool same = true;
+            for (size_t i = 0; i < after.size() && same; ++i)
+                same = after[i].voice == before[i].voice && after[i].pitch == before[i].pitch && after[i].at == before[i].at;
+            if (same) return false;
+        }
+    }
+    undo.beginNewTransaction (pitch >= 0 ? juce::String::fromUTF8 ("Déplacer une note du chœur")
+                                         : juce::String::fromUTF8 ("Libérer une note du chœur"));
+    undo.perform (new ChoirLockAction (*this, std::move (before), std::move (after)));
+    return true;
+}
+
+int Session::clearChoirLocks (int voice)
+{
+    std::vector<ChoirLock> before, after;
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        before = choirLocks;
+        for (const auto& k : choirLocks)
+            if (voice >= 0 && k.voice != voice) after.push_back (k);
+    }
+    const int removed = (int) (before.size() - after.size());
+    if (removed == 0) return 0;
+    undo.beginNewTransaction (juce::String::fromUTF8 ("Libérer les notes du chœur"));
+    undo.perform (new ChoirLockAction (*this, std::move (before), std::move (after)));
+    return removed;
 }
 
 void Session::setChoirMask (int mask)
@@ -1295,6 +1415,14 @@ juce::ValueTree Session::toState() const
         }
         t.appendChild (lay, nullptr);
     }
+    for (const auto& k : choirLocks)
+    {
+        juce::ValueTree c ("CHOIRLOCK");
+        c.setProperty ("v", k.voice, nullptr);
+        c.setProperty ("t", k.at, nullptr);
+        c.setProperty ("p", k.pitch, nullptr);
+        t.appendChild (c, nullptr);
+    }
     for (auto& n : notes)
     {
         if (! n.isEdited()) continue;
@@ -1329,6 +1457,19 @@ void Session::restoreState (const juce::ValueTree& t)
             { pendingLayout.clear(); break; }
             pendingLayout.push_back ({ s0, s1 });
             last = s1;
+        }
+        pendingChoirLocks.clear();
+        for (const auto& c : t)
+        {
+            if (! c.hasType ("CHOIRLOCK") || pendingChoirLocks.size() >= kMaxChoirLocks) continue;
+            // le projet est relu depuis du XML : valeurs en texte, converties puis vérifiées
+            const double vd = (double) c.getProperty ("v", -1.0), pd = (double) c.getProperty ("p", -1.0);
+            const double tt = (double) c.getProperty ("t", -1.0);
+            if (! std::isfinite (vd) || ! std::isfinite (pd) || vd != std::floor (vd) || pd != std::floor (pd)) continue;
+            const int v = (int) juce::jlimit (-1.0, 4.0, vd), p = (int) juce::jlimit (-1.0, 128.0, pd);
+            // valeurs vérifiées : voix 0..3, instant fini dans la durée maximale, hauteur MIDI valide
+            if (v < 0 || v > 3 || p < 0 || p > 127 || ! std::isfinite (tt) || tt < 0.0 || tt > kMaxSeconds) continue;
+            pendingChoirLocks.push_back ({ v, tt, p });
         }
         for (const auto& e : t)
         {

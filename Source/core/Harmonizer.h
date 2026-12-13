@@ -85,11 +85,13 @@ std::vector<int> inferChords (const std::vector<LeadNote>& lead, const Key& key,
 std::vector<int> chordPitchClasses (int degree, const Key& key);
 
 /** Ligne d'une voix (une hauteur MIDI par note de la mélodie).
-    `others` : lignes déjà choisies (et leurs rôles) pour éviter croisements et doublures. */
+    `others` : lignes déjà choisies (et leurs rôles) pour éviter croisements et doublures (-1 = rien à cet endroit).
+    `locked` : hauteurs imposées par l'utilisateur (-1 = libre), même taille que `lead` ou vide. */
 std::vector<int> harmonizeVoice (const std::vector<LeadNote>& lead, const Key& key, const std::vector<int>& chords,
                                  const VoiceRole& role, HarmonyStyle style, const HarmonyWeights& w,
                                  const std::vector<std::vector<int>>& others = {},
-                                 const std::vector<VoiceRole>& otherRoles = {});
+                                 const std::vector<VoiceRole>& otherRoles = {},
+                                 const std::vector<int>& locked = {});
 
 /** Coût total d'une ligne donnée selon les mêmes critères (infini si elle viole une contrainte).
     Sert aux tests : la ligne choisie doit coûter moins que les alternatives. */
@@ -98,7 +100,10 @@ float scoreVoiceLine (const std::vector<LeadNote>& lead, const Key& key, const s
                       const std::vector<std::vector<int>>& others = {}, const std::vector<VoiceRole>& otherRoles = {});
 
 /** Toutes les voix demandées (`mask` : bit 0 tierce ↑, 1 quinte ↑, 2 tierce ↓, 3 octave ↑).
-    Résultat : une ligne par bit actif, dans l'ordre des bits. Déterministe. */
-std::vector<std::vector<int>> harmonizeChoir (const std::vector<LeadNote>& lead, const Key& key, int mask, HarmonyStyle style);
+    `locks` (facultatif) : pour chaque bit, une hauteur MIDI par note de la mélodie, -1 = libre.
+    Une note verrouillée garde exactement la hauteur choisie par l'utilisateur, et le reste de la
+    voix (et des autres voix) se recompose autour. Résultat : une ligne par bit actif. Déterministe. */
+std::vector<std::vector<int>> harmonizeChoir (const std::vector<LeadNote>& lead, const Key& key, int mask, HarmonyStyle style,
+                                              const std::vector<std::vector<int>>& locks = {});
 
 } // namespace solfa

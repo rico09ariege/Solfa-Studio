@@ -10,7 +10,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.5
+## Ce que fait la version 0.6
 
 - Ouverture d'un fichier **WAV, AIFF, FLAC, OGG ou MP3** (bouton ou glisser-déposer)
 - **Analyse automatique** des notes (voix ou instrument monophonique)
@@ -31,6 +31,8 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 - **Générateur de chœurs** (onglet *Chœur*) : tierce ↑, quinte ↑, tierce ↓, octave ↑, empilables pour un accord complet. Trois **styles** (nouveau en 0.3) :
   - *Pop* et *Choral* **composent** une vraie partie pour chaque voix au lieu de copier la mélodie : Solfa déduit les accords portés par la mélodie, puis choisit la ligne de chaque voix sur toute la phrase (notes de l'accord, notes tenues, mouvements contraires, petits intervalles, pas de quintes parallèles, pas de croisement, tessiture respectée). *Choral* suit des règles de conduite des voix plus strictes ;
   - *Classique* garde l'ancien comportement (chaque note transposée dans la gamme). Les projets créés avant la 0.3 s'ouvrent dans ce style, leur son ne change pas.
+
+  **Essayer d'autres notes dans le chœur** (nouveau en 0.6) : attrape une note violette et glisse-la, tu l'entends au piano pendant le geste. Au lâcher, elle est **verrouillée** (petit cadenas) et Solfa **recompose le reste du chœur autour** : les notes voisines la rejoignent en douceur, les autres voix s'écartent pour ne pas la croiser. Double-clic sur une note violette pour la libérer, clic droit pour libérer toute une voix ou tout le chœur. Ctrl+Z annule, et les verrous sont sauvegardés avec le projet.
 
   Chaque voix a son timbre, un petit retard, son **volume** et sa **place gauche/droite**, et n'apparaît que pendant les notes (pas de respirations doublées). Les voix s'affichent en violet dans le piano-roll
 - **Glisser vers le DAW** : trois cartes — *Voix corrigée*, *Notes MIDI* et *Chœur*, à attraper à la souris. Lâche-les dans ton DAW : une nouvelle piste est créée. Le fichier démarre au tout début du projet (avec du silence avant la zone choisie) : dépose-le au début de la timeline, il tombe pile en face de l'original. Les fichiers sont rangés dans `Documents/Solfa Studio/Exports`

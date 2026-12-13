@@ -159,9 +159,28 @@ public:
         avec le masque et le nombre de notes pour lesquels elles valent. Pour l'affichage. */
     struct ChoirLines { std::vector<std::vector<int>> lines; int mask = 0; size_t notes = 0; int style = 0; };
     ChoirLines getChoirLines() const;
+    /** Change à chaque nouveau calcul des lignes du chœur (pour rafraîchir l'affichage). */
+    uint32_t getChoirLinesVersion() const noexcept { return choirLinesVersion.load(); }
     /** Calcule les lignes du chœur pour ces notes (même calcul que le rendu). */
     static std::vector<std::vector<int>> computeChoirLines (const std::vector<Note>& notes, double sampleRate,
-                                                            const Key& key, int mask, int style);
+                                                            const Key& key, int mask, int style,
+                                                            const std::vector<std::vector<int>>& locks = {});
+
+    /** Note du chœur déplacée à la main : elle est « verrouillée » à cette hauteur et le reste
+        du chœur se recompose autour. Repérée par l'instant du milieu de la note (en secondes),
+        pour survivre aux coupes, recollages et changements de fréquence. */
+    struct ChoirLock { int voice = 0; double at = 0.0; int pitch = 60; };
+    /** Verrouille la note `noteIndex` de la voix `voice` (0 tierce ↑, 1 quinte ↑, 2 tierce ↓, 3 octave ↑)
+        à `pitch` (MIDI) ; pitch < 0 : libère la note. Annulable. Faux si rien n'a changé. */
+    bool setChoirLock (int voice, int noteIndex, int pitch);
+    /** Libère toutes les notes verrouillées d'une voix (-1 : tout le chœur). Annulable. Renvoie le nombre libéré. */
+    int clearChoirLocks (int voice);
+    std::vector<ChoirLock> getChoirLocks() const;
+    uint32_t getChoirLocksVersion() const noexcept { return choirLocksVersion.load(); }
+    /** Pour chaque voix (4 lignes), la hauteur verrouillée de chaque note, -1 = libre. */
+    static std::vector<std::vector<int>> locksPerNote (const std::vector<ChoirLock>& locks, const std::vector<Note>& notes,
+                                                       double sampleRate);
+    static constexpr size_t kMaxChoirLocks = 20000;
     bool exportChoir (const juce::File& dest, juce::String& errorOut, bool selectionOnly = false);
     /** Demande un nouveau calcul (après un changement de tonalité, par exemple). */
     void requestRender() { ++notesVersion; renderRequested = true; notify(); }
@@ -206,6 +225,10 @@ private:
     std::atomic<int> choirMask { 0 };
     std::atomic<int> choirStyle { 1 };   // nouveaux projets : harmonie « pop » ; anciens projets : classique
     ChoirLines lastChoirLines;           // protégé par dataMutex
+    std::vector<ChoirLock> choirLocks, pendingChoirLocks; // protégés par dataMutex (pending : à rétablir après l'analyse)
+    std::atomic<uint32_t> choirLocksVersion { 0 }, choirLinesVersion { 0 };
+    class ChoirLockAction;
+    void setChoirLocksNow (std::vector<ChoirLock> locks);
     std::atomic<bool> choirBusy { false };
     bool writeAudio (const AudioData& d, float gain, const juce::File& dest, const juce::String& format,
                      juce::String& err, bool selectionOnly);

@@ -467,6 +467,95 @@ int main()
         check (copiesSmart * 2 <= copiesClassic, "la voix ne copie plus le mouvement de la mélodie (au moins 2× moins)");
         check (heldSmart > heldClassic && contrarySmart > contraryClassic, "plus de notes tenues et de mouvements contraires");
 
+        // ---- Notes du chœur verrouillées à la main ---------------------------
+        {
+            int lockOk = 0, lockTotal = 0;
+            for (const auto& ex : examples())
+                for (auto style : { HarmonyStyle::pop, HarmonyStyle::choral })
+                {
+                    const std::string tag = ex.name + (style == HarmonyStyle::pop ? " [pop]" : " [choral]");
+                    const size_t n = ex.notes.size(), mid = n / 2;
+                    const int L = ex.notes[mid].pitch;
+                    const auto free = harmonizeChoir (ex.notes, ex.key, 0b1111, style);
+                    std::vector<std::vector<int>> none (4, std::vector<int> (n, -1));
+                    check (harmonizeChoir (ex.notes, ex.key, 0b1111, style, none) == free, tag + " : sans verrou, rien ne change");
+
+                    // On impose à la tierce ↑ une autre note de la gamme que celle choisie par Solfa
+                    int want = -1;
+                    for (int d : { 3, -3, 4, -4, 1, -1, 2, -2 })
+                    {
+                        const int m = free[0][mid] + d;
+                        if (m - L >= 2 && m - L <= 9 && m < free[1][mid] && inScale (((m % 12) + 12) % 12, ex.key)) { want = m; break; }
+                    }
+                    if (want < 0) continue;
+                    auto locks = none;
+                    locks[0][mid] = want;
+                    const auto lines = harmonizeChoir (ex.notes, ex.key, 0b1111, style, locks);
+                    ++lockTotal;
+                    bool ok = lines[0][mid] == want;
+                    check (ok, tag + " : la note verrouillée garde la hauteur choisie (" + std::to_string (want) + ")");
+                    bool rest = true;
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        const int Li = ex.notes[i].pitch;
+                        rest = rest && lines[2][i] < Li && lines[0][i] < lines[1][i] && lines[3][i] == Li + 12;
+                        if (i != mid) rest = rest && inScale (((lines[0][i] % 12) + 12) % 12, ex.key) && lines[0][i] > Li;
+                    }
+                    check (rest, tag + " : autour du verrou, les règles restent respectées (gamme, pas de croisement)");
+                    bool smooth = true;
+                    for (size_t i : { mid - 1, mid + 1 })
+                        if (i < n && std::abs (ex.notes[std::max (i, mid)].start - ex.notes[std::min (i, mid)].end) <= 0.5)
+                        {
+                            // saut le plus petit permis par la mélodie (la voix reste entre +2 et +9 au-dessus)
+                            const int Li = ex.notes[i].pitch;
+                            const int forcedLeap = std::max ({ 0, Li + 2 - want, want - (Li + 9) });
+                            smooth = smooth && std::abs (lines[0][i] - want) <= std::max (7, forcedLeap + 2);
+                        }
+                    if (! smooth)
+                    {
+                        std::printf ("    mélodie/libre/verrou :");
+                        for (size_t i = 0; i < n; ++i) std::printf (" %d:%d/%d", ex.notes[i].pitch, free[0][i], lines[0][i]);
+                        std::printf ("\n");
+                    }
+                    check (smooth, tag + " : les notes voisines rejoignent la note verrouillée sans grand saut");
+                    check (lines == harmonizeChoir (ex.notes, ex.key, 0b1111, style, locks), tag + " : résultat stable avec verrou");
+                    if (ok && rest && smooth) ++lockOk;
+
+                    // Verrou sur la quinte ↑ (composée après la tierce) : la tierce passe quand même dessous
+                    auto locks5 = none;
+                    int low5 = -1;
+                    for (int d = 4; d <= 7; ++d)
+                        if (inScale (((L + d) % 12 + 12) % 12, ex.key) && L + d != free[1][mid]) { low5 = L + d; break; }
+                    if (low5 >= 0)
+                    {
+                        locks5[1][mid] = low5;
+                        const auto l5 = harmonizeChoir (ex.notes, ex.key, 0b1111, style, locks5);
+                        check (l5[1][mid] == low5 && l5[0][mid] < low5, tag + " : la tierce ↑ s'écarte d'une quinte verrouillée plus bas");
+                    }
+                }
+            check (lockTotal >= 6 && lockOk == lockTotal, "verrous respectés sur toutes les phrases (" + std::to_string (lockOk) + "/" + std::to_string (lockTotal) + ")");
+
+            // Style classique et doublure d'octave : seule la note verrouillée change
+            const auto& ex = examples()[0];
+            const size_t n = ex.notes.size();
+            std::vector<std::vector<int>> locks (4, std::vector<int> (n, -1));
+            locks[0][2] = 69; locks[3][4] = 79;
+            const auto c0 = harmonizeChoir (ex.notes, ex.key, 0b1111, HarmonyStyle::classic);
+            const auto c1 = harmonizeChoir (ex.notes, ex.key, 0b1111, HarmonyStyle::classic, locks);
+            bool onlyThose = true;
+            for (int v = 0; v < 4; ++v)
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const bool isLock = (v == 0 && i == 2) || (v == 3 && i == 4);
+                    onlyThose = onlyThose && (isLock ? c1[(size_t) v][i] == locks[(size_t) v][i] : c1[(size_t) v][i] == c0[(size_t) v][i]);
+                }
+            check (onlyThose, "style classique et octave : seules les notes verrouillées changent");
+            // Verrous de mauvaise taille ou hors limites : ignorés sans planter
+            std::vector<std::vector<int>> bad { { 1, 2 }, std::vector<int> (n, 500), {}, std::vector<int> (n + 3, 60) };
+            check (harmonizeChoir (ex.notes, ex.key, 0b1111, HarmonyStyle::pop, bad) == harmonizeChoir (ex.notes, ex.key, 0b1111, HarmonyStyle::pop),
+                   "verrous invalides ignorés proprement");
+        }
+
         // Cas limites
         check (harmonizeChoir ({}, Key{}, 0b1111, HarmonyStyle::pop).size() == 4, "mélodie vide : pas de plantage");
         const auto one = harmonizeChoir ({ { 60, 0.0, 0.5, 0.5f } }, Key{}, 0b0001, HarmonyStyle::pop);

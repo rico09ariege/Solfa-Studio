@@ -6,6 +6,7 @@
 
 #include "Session.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
 #include <set>
 
 namespace solfa
@@ -58,6 +59,23 @@ private:
     struct View { double start = 0.0, pxPerSec = 120.0; float semitoneH = 20.0f, topMidi = 79.0f; };
 
     void showNoteMenu (int index, float x);
+
+    // ---- Notes du chœur (fantômes violets) : glisser pour essayer, verrou, libération ----
+    struct GhostHit { int voice = -1, note = -1; };
+    GhostHit hitChoir (juce::Point<float> p) const;
+    juce::Rectangle<float> ghostBounds (int note, float pitch) const;
+    void updateGhostTargets();
+    void showChoirMenu (GhostHit h);
+    void releaseChoirNote (GhostHit h);
+    static juce::String voiceName (int voice);
+    Session::ChoirLines choirCache;
+    uint32_t seenChoirLines = 0xffffffffu, seenLocks = 0xffffffffu;
+    size_t lockNotes = 0;
+    std::vector<std::vector<int>> lockCache;            // [voix][note] hauteur verrouillée, -1 = libre
+    std::array<std::vector<int>, 4> ghostTarget;        // hauteur visée par voix (-1 = voix éteinte)
+    std::array<std::vector<float>, 4> ghostAnim;        // hauteur affichée (glisse vers la visée)
+    GhostHit choirHover, choirDrag;
+    int choirDragStart = 0, choirDragPitch = 0;
     uint32_t seenAnalysis = 0xffffffffu;
     std::set<int> pendingSelection;
     bool hasPendingSelection = false;
@@ -97,7 +115,7 @@ private:
 
     // Interaction
     std::set<int> selection;
-    enum class Drag { none, notes, pan, ruler, piano } drag = Drag::none;
+    enum class Drag { none, notes, pan, ruler, piano, choir } drag = Drag::none;
     int pianoMidi = -1;
     double rulerDownSec = 0.0;
     bool rulerMoved = false;
