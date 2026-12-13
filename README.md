@@ -10,8 +10,15 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.6
+## Ce que fait la version 0.7
 
+- **Quatre modes de travail** (nouveau en 0.7), en haut de la fenêtre ou avec les touches **1 à 4** :
+  - **Éditeur** (orange) : justesse et expression de la voix ;
+  - **Chœur** (violet) : le chœur passe au premier plan, ses notes se glissent et se verrouillent ; la voix est atténuée et ne bouge pas par accident ;
+  - **Audio → MIDI** (cyan) : les notes MIDI de ta prise, prêtes à glisser sur une piste d'instrument (réglages « alléger » et sources guitare / basse : prochain chantier) ;
+  - **Réglages** : tonalité, export, dossier de Solfa, gestes et raccourcis.
+
+  Chaque mode a sa couleur (pastille, boutons, curseurs, barre d'état) et sa carte « Envoyer vers le DAW ». Le mode choisi est enregistré avec le projet.
 - Ouverture d'un fichier **WAV, AIFF, FLAC, OGG ou MP3** (bouton ou glisser-déposer)
 - **Analyse automatique** des notes (voix ou instrument monophonique)
 - **Piano-roll** avec noms de notes en français (Do3 = do du milieu du piano), courbe de la voix et vibrato visibles

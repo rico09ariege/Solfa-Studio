@@ -41,6 +41,11 @@ public:
     void cutNoteAt (int index, float x);
     void mergeNotes (int first);
 
+    /** Mode de travail (voir ModeBar.h) : 0 éditeur, 1 chœur, 2 audio → MIDI.
+        Change ce qui est mis en avant et ce qui répond à la souris. */
+    void setMode (int m);
+    int getMode() const noexcept { return rollMode; }
+
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -76,6 +81,12 @@ private:
     std::array<std::vector<float>, 4> ghostAnim;        // hauteur affichée (glisse vers la visée)
     GhostHit choirHover, choirDrag;
     int choirDragStart = 0, choirDragPitch = 0;
+
+    // Mode : notes de la voix atténuées en chœur / MIDI, chœur mis en avant, notes MIDI visibles
+    int rollMode = 0;
+    float leadAmt = 1.0f, ghostAmt = 0.45f, midiAmt = 0.0f;
+    void drawGhosts (juce::Graphics& g, juce::Rectangle<float> area);
+    void drawMidi (juce::Graphics& g, juce::Rectangle<float> area);
     uint32_t seenAnalysis = 0xffffffffu;
     std::set<int> pendingSelection;
     bool hasPendingSelection = false;

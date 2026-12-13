@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(SolfaStudio VERSION 0.6.0 LANGUAGES C CXX)
+project(SolfaStudio VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -108,6 +108,7 @@ if(SOLFA_BUILD_PLUGIN)
         Source/app/PluginEditor.cpp
         Source/app/Session.cpp
         Source/app/PianoRoll.cpp
+        Source/app/ModeBar.cpp
         Source/app/Theme.cpp
         Source/app/AraSupport.cpp)
     target_include_directories(SolfaStudio PRIVATE Source/app)

@@ -1394,6 +1394,7 @@ juce::ValueTree Session::toState() const
     t.setProperty ("keyTonic", keyTonic.load(), nullptr);
     t.setProperty ("keyMinor", keyMinor.load(), nullptr);
     t.setProperty ("keyAuto", keyAuto.load(), nullptr);
+    t.setProperty ("uiMode", uiMode.load(), nullptr);
     t.setProperty ("choirMask", choirMask.load(), nullptr);
     t.setProperty ("choirStyle", choirStyle.load(), nullptr);
     t.setProperty ("choirLevel", choirLevel.load(), nullptr);
@@ -1488,6 +1489,7 @@ void Session::restoreState (const juce::ValueTree& t)
     keyAuto = (bool) t.getProperty ("keyAuto", true);
     keyTonic = juce::jlimit (-1, 11, (int) t.getProperty ("keyTonic", -1));
     keyMinor = (bool) t.getProperty ("keyMinor", false);
+    uiMode = juce::jlimit (0, 3, (int) t.getProperty ("uiMode", 0));
     choirMask = juce::jlimit (0, 15, (int) t.getProperty ("choirMask", 0));
     // Projet d'avant le moteur d'harmonie : on garde le son d'origine (classique)
     choirStyle = juce::jlimit (0, 2, (int) t.getProperty ("choirStyle", 0));

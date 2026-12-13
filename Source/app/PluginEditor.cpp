@@ -18,20 +18,20 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
     juce::ignoreUnused (over, down);
     auto r = getLocalBounds().toFloat().reduced (0.5f + 0.8f * downAmt);
     const bool on = getToggleState();
-    juce::Colour fill = primary ? accent : (on ? panel2.brighter (0.15f) : panel2);
+    juce::Colour fill = primary ? tint : (on ? panel2.brighter (0.15f) : panel2);
     fill = fill.brighter (0.09f * hoverAmt + 0.06f * downAmt);
     if (! isEnabled()) fill = fill.withMultipliedAlpha (0.5f);
     g.setColour (fill);
     g.fillRoundedRectangle (r, 10.0f);
     if (! primary)
     {
-        g.setColour (on ? accent : line);
+        g.setColour (on ? tint : line);
         g.drawRoundedRectangle (r, 10.0f, on ? 1.5f : 1.0f);
     }
 
     const auto c = r.getCentre();
     const float s = juce::jmin (r.getWidth(), r.getHeight()) * 0.22f;
-    juce::Colour ink = primary ? onAccent : (on ? accent : solfa::theme::text);
+    juce::Colour ink = primary ? onAccent : (on ? tint : solfa::theme::text);
     if (! isEnabled()) ink = ink.withMultipliedAlpha (0.4f);
     g.setColour (ink);
     juce::Path p;
@@ -361,8 +361,98 @@ void EmptyState::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+SettingsPage::SettingsPage (bool isStandalone) : standalone (isStandalone)
+{
+    for (auto* b : { &folderBtn, &helpOpenBtn })
+    {
+        addAndMakeVisible (b);
+        b->setWantsKeyboardFocus (false);
+    }
+    folderBtn.setTooltip (juce::String::fromUTF8 ("Documents/Solfa Studio : les fichiers glissés vers le DAW et les captures"));
+}
+
+namespace
+{
+struct CardText { const char* title; const char* text; const char* icon; };
+const CardText kCards[6] = {
+    { "Tonalité", "Les corrections et le chœur visent les notes de cette gamme. Auto : Solfa la devine.",
+      "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" },
+    { "Export", "La voix corrigée dans un fichier : WAV, AIFF, FLAC ou OGG.", "M12 3v12M7 10l5 5 5-5M5 21h14" },
+    { "Dossier de Solfa", "Les fichiers glissés vers le DAW et les captures sont rangés dans Documents/Solfa Studio.",
+      "M3 7h6l2 2h10v10H3z" },
+    { "Découpage des notes", "Modèle de Markov (principe pYIN / Tony) : vibrato, attaques et fins de mots ne coupent plus les notes. Coupe à la main : touche C.",
+      "M4 6h16M4 12h10M4 18h6" },
+    { "Gestes et raccourcis", "Touches 1 à 4 : changer de mode. Espace : lecture. A : avant / après. F : tout afficher.",
+      "M4 7h16v10H4zM7 10h.01M11 10h.01M15 10h.01M8 14h8" },
+    { "Moteur polyphonique", "Accords de guitare grattés : un modèle intégré, calculé sur ton ordinateur, sans internet.",
+      "M5 4h4v16H5zM10 4h4v16h-4zM15 4h4v16h-4z" },
+};
+}
+
+void SettingsPage::resized()
+{
+    auto r = getLocalBounds().reduced (28);
+    const int cols = r.getWidth() >= 820 ? 3 : 2;
+    const int gap = 16;
+    const int cw = (r.getWidth() - gap * (cols - 1)) / cols;
+    const int chh = 176;
+    for (int i = 0; i < 6; ++i)
+        cards[(size_t) i] = { r.getX() + (i % cols) * (cw + gap), r.getY() + (i / cols) * (chh + gap), cw, chh };
+    auto slot = [&] (int i) { return cards[(size_t) i].reduced (20).removeFromBottom (34); };
+    if (keyCtl != nullptr && keyCtl->getParentComponent() == this) keyCtl->setBounds (slot (0));
+    if (exportCtl != nullptr) exportCtl->setBounds (slot (1));
+    folderBtn.setBounds (slot (2));
+    helpOpenBtn.setBounds (slot (4));
+}
+
+void SettingsPage::paint (juce::Graphics& g)
+{
+    g.fillAll (bg);
+    for (int i = 0; i < 6; ++i)
+    {
+        const auto c = cards[(size_t) i].toFloat();
+        g.setColour (panel);
+        g.fillRoundedRectangle (c, 16.0f);
+        g.setColour (line);
+        g.drawRoundedRectangle (c.reduced (0.5f), 16.0f, 1.0f);
+        auto in = c.reduced (20.0f);
+        auto head = in.removeFromTop (22.0f);
+        const auto icon = juce::Drawable::parseSVGPath (kCards[i].icon);
+        g.setColour (juce::Colour (0xffc7d0de));
+        g.strokePath (icon, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                      juce::AffineTransform::scale (20.0f / 24.0f).translated (head.getX(), head.getY() + 1.0f));
+        g.setColour (text);
+        g.setFont (sans (16.0f, true));
+        g.drawText (juce::String::fromUTF8 (kCards[i].title), head.withTrimmedLeft (30.0f), juce::Justification::centredLeft);
+        in.removeFromTop (10.0f);
+        g.setColour (muted);
+        g.setFont (sans (13.0f));
+        g.drawFittedText (juce::String::fromUTF8 (kCards[i].text), in.removeFromTop (60.0f).toNearestInt(), juce::Justification::topLeft, 3, 0.9f);
+
+        // Valeur en bas de carte (si pas de bouton)
+        juce::String chip;
+        if (i == 3) chip = "Markov";
+        if (i == 5) chip = juce::String::fromUTF8 ("À venir");
+        if (chip.isNotEmpty())
+        {
+            g.setFont (mono (12.0f));
+            const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), chip) + 18.0f;
+            auto cr = juce::Rectangle<float> (in.getX(), in.getBottom() - 26.0f, w, 26.0f);
+            g.setColour (panel2);
+            g.fillRoundedRectangle (cr, 7.0f);
+            g.setColour (line);
+            g.drawRoundedRectangle (cr, 7.0f, 1.0f);
+            g.setColour (text);
+            g.drawText (chip, cr, juce::Justification::centred);
+        }
+    }
+    juce::ignoreUnused (standalone);
+}
+
+//==============================================================================
 SolfaEditor::SolfaEditor (SolfaProcessor& p)
-    : AudioProcessorEditor (p), processor (p), session (p.getSession()), roll (session), empty (session)
+    : AudioProcessorEditor (p), processor (p), session (p.getSession()), roll (session), empty (session),
+      settings (p.isStandalone())
 {
     setLookAndFeel (&lnf);
     setWantsKeyboardFocus (true);
@@ -371,6 +461,16 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     addAndMakeVisible (empty);
     roll.onSelectionChanged = [this] { updateInspector(); };
     roll.onMessage = [this] (const juce::String& m) { toast = m; toastTime = 3.5f; repaint(); };
+    addAndMakeVisible (modeBar);
+    modeBar.onChange = [this] (int m) { setMode (m); };
+    addChildComponent (settings);
+    settings.folderBtn.onClick = []
+    {
+        auto dir = Session::exportsFolder();
+        dir.createDirectory();
+        dir.revealToUser();
+    };
+    settings.helpOpenBtn.onClick = [this] { showHelp(); };
 
     for (auto* b : { (juce::Button*) &openBtn, (juce::Button*) &playBtn, (juce::Button*) &stopBtn, (juce::Button*) &loopBtn,
                      (juce::Button*) &undoBtn, (juce::Button*) &redoBtn, (juce::Button*) &fitBtn, (juce::Button*) &helpBtn })
@@ -402,7 +502,9 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     afterBtn.onClick = [this] { session.listenEdited = true; updateAB(); };
     updateAB();
 
-    addAndMakeVisible (exportBtn);
+    settings.addAndMakeVisible (exportBtn);
+    settings.exportCtl = &exportBtn;
+    exportBtn.setButtonText (juce::String::fromUTF8 ("Exporter la voix corrigée…"));
     exportBtn.setColour (juce::TextButton::buttonColourId, text);
     exportBtn.setColour (juce::TextButton::textColourOffId, bg);
     exportBtn.setTooltip (juce::String::fromUTF8 ("Enregistrer la version corrigée (WAV, AIFF, FLAC, OGG)"));
@@ -428,14 +530,13 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         };
     }
 
-    for (auto* b : { &tabTune, &tabExpr, &tabChoir })
+    for (auto* b : { &tabTune, &tabExpr })
     {
         addAndMakeVisible (b);
         b->setWantsKeyboardFocus (false);
     }
     tabTune.onClick = [this] { showTab (0); };
     tabExpr.onClick = [this] { showTab (1); };
-    tabChoir.onClick = [this] { showTab (2); };
 
     for (auto* sl : { &vibSlider, &transSlider })
     {
@@ -503,25 +604,48 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     choirLevel.setDoubleClickReturnValue (true, 100.0);
     choirLevel.onValueChange = [this] { session.choirLevel = (float) choirLevel.getValue() / 100.0f; repaint (inspectorArea); };
     addChildComponent (choirLevel);
-    choirStyleBox.addItem (juce::String::fromUTF8 ("Pop : voix chantantes"), 2);
-    choirStyleBox.addItem (juce::String::fromUTF8 ("Choral : conduite stricte"), 3);
-    choirStyleBox.addItem (juce::String::fromUTF8 ("Classique : copie transposée"), 1);
-    choirStyleBox.setSelectedId (session.getChoirStyle() + 1, juce::dontSendNotification);
-    choirStyleBox.setTooltip (juce::String::fromUTF8 ("Pop et Choral composent une vraie partie pour chaque voix (accords déduits de la mélodie, "
-                                                      "notes tenues, mouvements contraires). Classique transpose chaque note, comme avant."));
-    choirStyleBox.onChange = [this]
+    // Style d'harmonie : Pop (1), Choral (2), Classique (0)
+    static const int styleOf[3] = { 1, 2, 0 };
+    static const char* styleTips[3] = {
+        "Pop : voix chantantes, accords qui bougent peu",
+        "Choral : conduite des voix plus stricte (mouvements contraires, pas de quintes parallèles)",
+        "Classique : chaque note transposée dans la gamme, comme avant la 0.3" };
+    for (int k = 0; k < 3; ++k)
     {
-        const int id = choirStyleBox.getSelectedId();
-        if (id >= 1 && id <= 3) session.setChoirStyle (id - 1);
-        repaint (inspectorArea);
+        addChildComponent (styleBtn[k]);
+        styleBtn[k].setWantsKeyboardFocus (false);
+        styleBtn[k].setRadioGroupId (701);
+        styleBtn[k].setColour (juce::TextButton::buttonOnColourId, modeColour (modeChoir));
+        styleBtn[k].setColour (juce::TextButton::textColourOnId, bg);
+        styleBtn[k].setTooltip (juce::String::fromUTF8 (styleTips[k]));
+        styleBtn[k].onClick = [this, k] { session.setChoirStyle (styleOf[k]); refreshStyleButtons(); repaint (inspectorArea); };
+    }
+    refreshStyleButtons();
+    addChildComponent (releaseAllBtn);
+    releaseAllBtn.setWantsKeyboardFocus (false);
+    releaseAllBtn.setTooltip (juce::String::fromUTF8 ("Rend toutes les notes du chœur déplacées à la main au moteur d'harmonie (Ctrl+Z pour annuler)"));
+    releaseAllBtn.onClick = [this]
+    {
+        const int n = session.clearChoirLocks (-1);
+        if (n > 0) { toast = juce::String (n) + juce::String::fromUTF8 (n > 1 ? " notes du chœur libérées" : " note du chœur libérée"); toastTime = 3.5f; }
     };
-    addChildComponent (choirStyleBox);
+    // Sources audio → MIDI : la voix aujourd'hui, guitare et basse au prochain chantier
+    for (int k = 0; k < 3; ++k)
+    {
+        addChildComponent (midiSrcBtn[k]);
+        midiSrcBtn[k].setWantsKeyboardFocus (false);
+        midiSrcBtn[k].setRadioGroupId (702);
+        midiSrcBtn[k].setColour (juce::TextButton::buttonOnColourId, modeColour (modeMidi));
+        midiSrcBtn[k].setColour (juce::TextButton::textColourOnId, bg);
+        midiSrcBtn[k].setToggleState (k == 0, juce::dontSendNotification);
+        midiSrcBtn[k].setEnabled (k == 0);
+        midiSrcBtn[k].setTooltip (k == 0 ? juce::String::fromUTF8 ("Une voix ou un instrument seul : une note MIDI par note jouée")
+                                         : juce::String::fromUTF8 ("Bientôt : prochain chantier"));
+    }
     addChildComponent (choirListenBtn);
     choirListenBtn.setWantsKeyboardFocus (false);
     choirListenBtn.setToggleState (session.choirListen.load(), juce::dontSendNotification);
     choirListenBtn.onClick = [this] { session.choirListen = ! session.choirListen.load(); choirListenBtn.setToggleState (session.choirListen.load(), juce::dontSendNotification); };
-    showTab (0);
-
     for (auto* c : { &audioCard, &midiCard, &choirCard })
     {
         addAndMakeVisible (c);
@@ -571,7 +695,8 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
 
     setResizable (true, true);
     setResizeLimits (980, 600, 4000, 2400);
-    setSize (1280, 760);
+    setSize (1280, 800);
+    setMode (session.uiMode.load(), false);
     updateInspector();
     startTimerHz (60);
 
@@ -590,150 +715,163 @@ SolfaEditor::~SolfaEditor()
 void SolfaEditor::resized()
 {
     auto r = getLocalBounds();
-    headerArea = r.removeFromTop (64);
+    headerArea = r.removeFromTop (72);
     footerArea = r.removeFromBottom (40);
-    inspectorArea = r.removeFromRight (290);
+    inspectorArea = r.removeFromRight (320);
     roll.setBounds (r);
     empty.setBounds (r);
+    settings.setBounds (r);
 
-    auto h = headerArea.reduced (16, 12);
-    h.removeFromLeft (200); // logo + titre
-    if (openBtn.isVisible()) { openBtn.setBounds (h.removeFromLeft (40)); h.removeFromLeft (8); }
-    if (captureBtn.isVisible()) { captureBtn.setBounds (h.removeFromLeft (40)); h.removeFromLeft (8); }
-    chipX = h.getX();
-    h.removeFromLeft (200); // nom du fichier (dessiné)
-    h.removeFromLeft (8);
-    playBtn.setBounds (h.removeFromLeft (40)); h.removeFromLeft (6);
-    stopBtn.setBounds (h.removeFromLeft (40)); h.removeFromLeft (6);
-    loopBtn.setBounds (h.removeFromLeft (40)); h.removeFromLeft (16);
-    beforeBtn.setBounds (h.removeFromLeft (76));
-    afterBtn.setBounds (h.removeFromLeft (76));
+    // ---- En-tête : logo · modes · transport ---------------------------------
+    auto h = headerArea.reduced (16, 0);
+    auto left = h.removeFromLeft (214);            // logo, titre et fichier (dessinés)
+    juce::ignoreUnused (left);
+    auto mid = h.withSizeKeepingCentre (h.getWidth(), 40);
+    if (openBtn.isVisible()) { openBtn.setBounds (mid.removeFromLeft (40)); mid.removeFromLeft (8); }
+    if (captureBtn.isVisible()) { captureBtn.setBounds (mid.removeFromLeft (40)); mid.removeFromLeft (8); }
+    auto right = mid;
+    loopBtn.setBounds (right.removeFromRight (42)); right.removeFromRight (6);
+    stopBtn.setBounds (right.removeFromRight (42)); right.removeFromRight (6);
+    playBtn.setBounds (right.removeFromRight (42)); right.removeFromRight (16);
+    redoBtn.setBounds (right.removeFromRight (40)); right.removeFromRight (6);
+    undoBtn.setBounds (right.removeFromRight (40)); right.removeFromRight (16);
+    // la barre de modes, centrée dans la fenêtre quand c'est possible
+    const int barW = juce::jlimit (300, 4 * 160 + 8, right.getWidth());
+    int barX = getWidth() / 2 - barW / 2;
+    barX = juce::jlimit (right.getX(), juce::jmax (right.getX(), right.getRight() - barW), barX);
+    modeBar.setBounds (barX, headerArea.getCentreY() - 31, barW, 62);
 
-    exportBtn.setBounds (h.removeFromRight (112));
-    h.removeFromRight (12);
-    helpBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
-    fitBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
-    redoBtn.setBounds (h.removeFromRight (40)); h.removeFromRight (6);
-    undoBtn.setBounds (h.removeFromRight (40));
+    // ---- Petits boutons posés sur le piano-roll (en haut à droite) ----------
+    {
+        auto t = juce::Rectangle<int> (r.getRight() - 14 - (2 * 70 + 8 + 34 + 6 + 34), r.getY() + PianoRoll::rulerHeight + 10,
+                                       2 * 70 + 8 + 34 + 6 + 34, 30);
+        beforeBtn.setBounds (t.removeFromLeft (70));
+        afterBtn.setBounds (t.removeFromLeft (70));
+        t.removeFromLeft (8);
+        fitBtn.setBounds (t.removeFromLeft (34));
+        t.removeFromLeft (6);
+        helpBtn.setBounds (t.removeFromLeft (34));
+    }
+
+    // ---- Inspecteur -----------------------------------------------------------
+    auto bottom = inspectorArea.reduced (20, 18);
+    const auto card = bottom.removeFromBottom (54);
+    for (auto* c : { &audioCard, &midiCard, &choirCard }) c->setBounds (card);
 
     auto ins = inspectorArea.reduced (20, 18);
-    ins.removeFromTop (102);  // note sélectionnée (dessinée)
-    auto tabs = ins.removeFromTop (32);
-    const int tw = tabs.getWidth() / 3;
-    tabTune.setBounds (tabs.removeFromLeft (tw));
-    tabExpr.setBounds (tabs.removeFromLeft (tw));
-    tabChoir.setBounds (tabs);
-    ins.removeFromTop (12);
-
-    // Bas : les cartes à glisser
-    auto bottom = inspectorArea.reduced (20, 18);
-    choirCard.setBounds (bottom.removeFromBottom (54));
-    bottom.removeFromBottom (6);
-    midiCard.setBounds (bottom.removeFromBottom (54));
-    bottom.removeFromBottom (6);
-    audioCard.setBounds (bottom.removeFromBottom (54));
-
-    // Onglet Justesse
-    auto t = ins;
-    t.removeFromTop (20);
-    keyBox.setBounds (t.removeFromTop (30));
-    t.removeFromTop (10 + 20);
-    amount.setBounds (t.removeFromTop (20));
-    t.removeFromTop (6 + 20);
-    drift.setBounds (t.removeFromTop (20));
-    t.removeFromTop (12);
-    auto row = t.removeFromTop (34);
-    correctSelBtn.setBounds (row.removeFromLeft (row.getWidth() / 2 - 4));
-    row.removeFromLeft (8);
-    resetBtn.setBounds (row);
-    t.removeFromTop (8);
-    correctAllBtn.setBounds (t.removeFromTop (40));
-
-    // Onglet Expression
-    auto e = ins;
-    e.removeFromTop (20);
-    vibSlider.setBounds (e.removeFromTop (20));
-    e.removeFromTop (14 + 20);
-    transSlider.setBounds (e.removeFromTop (20));
-    e.removeFromTop (34);
-    exprResetBtn.setBounds (e.removeFromTop (34));
-
-    // Onglet Chœur : une ligne par voix (activer · volume · gauche/droite)
-    auto c = ins;
+    if (mode == modeEditor)
     {
-        auto r = c.removeFromTop (28);
-        r.removeFromLeft (52); // « Style » (dessiné)
-        choirStyleBox.setBounds (r);
+        ins.removeFromTop (16 + 4 + 46 + 34);    // note sélectionnée (dessinée)
+        auto tabs = ins.removeFromTop (32);
+        tabTune.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2));
+        tabExpr.setBounds (tabs);
+        ins.removeFromTop (12);
+
+        // Onglet Justesse
+        auto t = ins;
+        t.removeFromTop (20);
+        if (keyBox.getParentComponent() == this) keyBox.setBounds (t.removeFromTop (30)); else t.removeFromTop (30);
+        t.removeFromTop (10 + 20);
+        amount.setBounds (t.removeFromTop (20));
+        t.removeFromTop (6 + 20);
+        drift.setBounds (t.removeFromTop (20));
+        t.removeFromTop (12);
+        auto row = t.removeFromTop (34);
+        correctSelBtn.setBounds (row.removeFromLeft (row.getWidth() / 2 - 4));
+        row.removeFromLeft (8);
+        resetBtn.setBounds (row);
+        t.removeFromTop (8);
+        correctAllBtn.setBounds (t.removeFromTop (40));
+
+        // Onglet Expression
+        auto e = ins;
+        e.removeFromTop (20);
+        vibSlider.setBounds (e.removeFromTop (20));
+        e.removeFromTop (14 + 20);
+        transSlider.setBounds (e.removeFromTop (20));
+        e.removeFromTop (34);
+        exprResetBtn.setBounds (e.removeFromTop (34));
     }
-    c.removeFromTop (22);
-    for (int k = 0; k < 4; ++k)
+    else if (mode == modeChoir)
     {
-        auto r = c.removeFromTop (28);
-        choirChip[k].setBounds (r.removeFromLeft (92));
-        r.removeFromLeft (8);
-        const int w = (r.getWidth() - 8) / 2;
-        voiceVol[k].setBounds (r.removeFromLeft (w));
-        r.removeFromLeft (8);
-        voicePanS[k].setBounds (r);
-        c.removeFromTop (3);
+        ins.removeFromTop (16 + 34 + 40 + 10);  // titre et description (dessinés)
+        auto st = ins.removeFromTop (32);
+        const int sw = st.getWidth() / 3;
+        styleBtn[0].setBounds (st.removeFromLeft (sw));
+        styleBtn[1].setBounds (st.removeFromLeft (sw));
+        styleBtn[2].setBounds (st);
+        ins.removeFromTop (26);
+        for (int k = 0; k < 4; ++k)
+        {
+            auto rr = ins.removeFromTop (28);
+            choirChip[k].setBounds (rr.removeFromLeft (92));
+            rr.removeFromLeft (8);
+            const int w = (rr.getWidth() - 8) / 2;
+            voiceVol[k].setBounds (rr.removeFromLeft (w));
+            rr.removeFromLeft (8);
+            voicePanS[k].setBounds (rr);
+            ins.removeFromTop (3);
+        }
+        ins.removeFromTop (24);
+        choirLevel.setBounds (ins.removeFromTop (20));
+        ins.removeFromTop (10);
+        choirListenBtn.setBounds (ins.removeFromTop (30));
+        ins.removeFromTop (6);
+        releaseAllBtn.setBounds (ins.removeFromTop (30));
     }
-    c.removeFromTop (18);
-    choirLevel.setBounds (c.removeFromTop (20));
-    c.removeFromTop (8);
-    choirListenBtn.setBounds (c.removeFromTop (30));
+    else if (mode == modeMidi)
+    {
+        ins.removeFromTop (16 + 34 + 40 + 10);
+        auto st = ins.removeFromTop (32);
+        const int sw = st.getWidth() / 3;
+        midiSrcBtn[0].setBounds (st.removeFromLeft (sw));
+        midiSrcBtn[1].setBounds (st.removeFromLeft (sw));
+        midiSrcBtn[2].setBounds (st);
+    }
 }
 
 void SolfaEditor::paint (juce::Graphics& g)
 {
     g.fillAll (bg);
+    const auto mc = modeBar.currentColour();
+    const auto& info = modeInfo (mode);
 
     // ---- En-tête -----------------------------------------------------------
     g.setColour (panel);
     g.fillRect (headerArea);
-    g.setColour (line);
-    g.drawHorizontalLine (headerArea.getBottom() - 1, 0.0f, (float) getWidth());
+    g.setColour (mc.withAlpha (0.85f));
+    g.fillRect (headerArea.withTop (headerArea.getBottom() - 2));
 
-    auto logo = juce::Rectangle<float> (16.0f, 15.0f, 34.0f, 34.0f);
+    const float ly = (float) headerArea.getCentreY() - 18.0f;
+    auto logo = juce::Rectangle<float> (16.0f, ly, 36.0f, 36.0f);
     g.setColour (accent);
     g.fillRoundedRectangle (logo, 9.0f);
     juce::Path wave;
-    wave.startNewSubPath (logo.getX() + 6, logo.getY() + 22);
-    wave.cubicTo (logo.getX() + 10, logo.getY() + 22, logo.getX() + 11, logo.getY() + 12, logo.getX() + 15, logo.getY() + 12);
-    wave.cubicTo (logo.getX() + 19, logo.getY() + 12, logo.getX() + 20, logo.getY() + 20, logo.getX() + 24, logo.getY() + 17);
-    wave.cubicTo (logo.getX() + 26, logo.getY() + 15, logo.getX() + 27, logo.getY() + 11, logo.getX() + 29, logo.getY() + 11);
+    const float sc = 36.0f / 34.0f;
+    auto P = [&] (float x, float y) { return juce::Point<float> (logo.getX() + x * sc, logo.getY() + y * sc); };
+    wave.startNewSubPath (P (6, 22));
+    wave.cubicTo (P (10, 22), P (11, 12), P (15, 12));
+    wave.cubicTo (P (19, 12), P (20, 20), P (24, 17));
+    wave.cubicTo (P (26, 15), P (27, 11), P (29, 11));
     g.setColour (onAccent);
     g.strokePath (wave, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     g.setColour (text);
     g.setFont (sans (19.0f, true));
-    g.drawText ("Solfa Studio", 60, 14, 150, 22, juce::Justification::centredLeft);
-    g.setColour (muted);
-    g.setFont (sans (11.5f));
-    g.drawText (juce::CharPointer_UTF8 ("Chaque note à sa juste place"), 60, 35, 150, 16, juce::Justification::centredLeft);
+    g.drawText ("Solfa Studio", 62, (int) ly - 1, 152, 22, juce::Justification::centredLeft);
 
-    // Nom du fichier
-    auto chip = juce::Rectangle<float> ((float) chipX, 14.0f, 200.0f, 36.0f);
-    g.setColour (panel2);
-    g.fillRoundedRectangle (chip, 8.0f);
-    g.setColour (line);
-    g.drawRoundedRectangle (chip, 8.0f, 1.0f);
     const auto f = session.getFile();
     const double sr = session.getSampleRate();
-    juce::String chipText = juce::CharPointer_UTF8 ("Aucun fichier");
+    juce::String chipText = juce::String::fromUTF8 ("Aucun fichier");
     const bool araLoaded = session.getAraSourceId() != 0 && session.getLength() > 0;
+    auto duration = [&] { const int secs = (int) ((double) session.getLength() / sr); return juce::String (secs / 60) + ":" + juce::String (secs % 60).paddedLeft ('0', 2); };
     if (araLoaded)
-    {
-        const int secs = (int) ((double) session.getLength() / sr);
-        chipText = session.getDisplayName() + juce::String (juce::CharPointer_UTF8 (" · ")) + juce::String (secs / 60) + ":" + juce::String (secs % 60).paddedLeft ('0', 2);
-    }
+        chipText = session.getDisplayName() + juce::String::fromUTF8 (" · ") + duration();
     else if (f.existsAsFile())
-    {
-        const int secs = (int) ((double) session.getLength() / sr);
- chipText = (session.isFromCapture() ? juce::String::fromUTF8 ("Piste capturée") : f.getFileName()) + juce::String (juce::CharPointer_UTF8 (" · ")) + juce::String (secs / 60) + ":" + juce::String (secs % 60).paddedLeft ('0', 2);
-    }
-    g.setColour (f.existsAsFile() || araLoaded ? text : muted);
-    g.setFont (mono (12.0f));
-    g.drawFittedText (chipText, chip.reduced (10.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+        chipText = (session.isFromCapture() ? juce::String::fromUTF8 ("Piste capturée") : f.getFileName()) + juce::String::fromUTF8 (" · ") + duration();
+    g.setColour (muted);
+    g.setFont (sans (11.5f));
+    g.drawFittedText (chipText, juce::Rectangle<int> (62, (int) ly + 21, 150, 16), juce::Justification::centredLeft, 1, 0.85f);
 
     // ---- Inspecteur ----------------------------------------------------------
     g.setColour (panel);
@@ -741,88 +879,137 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.setColour (line);
     g.drawVerticalLine (inspectorArea.getX(), (float) inspectorArea.getY(), (float) inspectorArea.getBottom());
     auto ins = inspectorArea.reduced (20, 18).toFloat();
-    g.setColour (muted);
-    g.setFont (sans (11.0f));
-    g.drawText (juce::CharPointer_UTF8 ("NOTE SÉLECTIONNÉE"), ins.removeFromTop (16.0f), juce::Justification::centredLeft);
-    ins.removeFromTop (4.0f);
-    auto big = ins.removeFromTop (46.0f);
-    g.setColour (selTitle.isEmpty() ? muted : text);
-    g.setFont (sans (selTitle.isEmpty() ? 22.0f : 40.0f, true));
-    const auto title = selTitle.isEmpty() ? juce::String (juce::CharPointer_UTF8 ("Aucune")) : selTitle;
-    g.drawText (title, big, juce::Justification::centredLeft);
-    const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), title);
-    g.setColour (accent2);
-    g.setFont (mono (15.0f));
-    g.drawText (selCents, big.withTrimmedLeft (tw + 12.0f).withTrimmedTop (14.0f), juce::Justification::centredLeft);
-    g.setColour (muted);
-    g.setFont (sans (12.5f));
-    g.drawFittedText (selInfo, ins.removeFromTop (30.0f).toNearestInt(), juce::Justification::topLeft, 2, 0.9f);
 
-    auto label = [&] (juce::Component& c, const juce::String& left, const juce::String& right)
+    auto label = [&] (juce::Component& c, const juce::String& l, const juce::String& rgt)
     {
         auto lab = juce::Rectangle<float> ((float) c.getX(), (float) c.getY() - 22.0f, (float) c.getWidth(), 18.0f);
         g.setColour (text);
         g.setFont (sans (13.0f));
-        g.drawText (left, lab, juce::Justification::centredLeft);
+        g.drawText (l, lab, juce::Justification::centredLeft);
         g.setColour (muted);
         g.setFont (mono (12.0f));
-        g.drawText (right, lab, juce::Justification::centredRight);
+        g.drawText (rgt, lab, juce::Justification::centredRight);
     };
-    if (tab == 1)
+    auto kicker = [&] (const juce::String& k)
     {
-        const bool sel = ! roll.getSelection().empty();
-        label (vibSlider, "Vibrato", juce::String ((int) vibSlider.getValue()) + " %");
-        const int tv = (int) transSlider.getValue();
-        label (transSlider, "Transition", tv < 45 ? juce::String ("franche") : (tv > 55 ? juce::String::fromUTF8 ("glissée") : juce::String ("naturelle")));
-        g.setColour (muted);
-        g.setFont (sans (10.5f));
-        auto tb = transSlider.getBounds().toFloat().translated (0.0f, 20.0f).withHeight (14.0f);
-        g.drawText ("franche", tb, juce::Justification::centredLeft);
-        g.drawText ("naturelle", tb, juce::Justification::centred);
-        g.drawText (juce::String::fromUTF8 ("glissée"), tb, juce::Justification::centredRight);
-        auto info = juce::Rectangle<float> ((float) exprResetBtn.getX(), (float) exprResetBtn.getBottom() + 10.0f,
-                                            (float) exprResetBtn.getWidth(), 34.0f);
-        g.setFont (sans (12.0f));
-        g.drawFittedText (sel ? juce::String::fromUTF8 ("S'applique aux notes sélectionnées.\nLa courbe cyan montre le résultat.")
-                              : juce::String::fromUTF8 ("Sélectionne des notes (Ctrl + A : toutes)\npour régler leur expression."),
-                          info.toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
-    }
-    else if (! choirTab)
+        g.setColour (mc);
+        g.setFont (sans (11.0f, true));
+        g.drawText (k, ins.removeFromTop (16.0f), juce::Justification::centredLeft);
+    };
+    auto heading = [&]
     {
-        label (keyBox, juce::String::fromUTF8 ("Tonalité"), {});
-        label (amount, "Force de correction", juce::String ((int) amount.getValue()) + " %");
-        label (drift, juce::String::fromUTF8 ("Garder la dérive naturelle"), juce::String ((int) drift.getValue()) + " %");
-    }
-    else
-    {
-        Key k = currentKey();
-        g.setFont (sans (11.0f));
-        g.setColour (muted);
-        const float hy = (float) choirChip[0].getY() - 18.0f;
-        g.setFont (sans (12.5f));
+        kicker (juce::String::fromUTF8 (info.kicker));
         g.setColour (text);
-        g.drawText ("Style", juce::Rectangle<float> ((float) choirChip[0].getX(), (float) choirStyleBox.getY(), 52.0f, (float) choirStyleBox.getHeight()), juce::Justification::centredLeft);
+        g.setFont (sans (24.0f, true));
+        g.drawText (juce::String::fromUTF8 (info.title), ins.removeFromTop (34.0f), juce::Justification::centredLeft);
+        g.setColour (muted);
+        g.setFont (sans (13.0f));
+        g.drawFittedText (juce::String::fromUTF8 (info.desc), ins.removeFromTop (40.0f).toNearestInt(), juce::Justification::topLeft, 2, 0.9f);
+    };
+
+    if (mode == modeEditor)
+    {
+        kicker (juce::String::fromUTF8 ("MODE ÉDITEUR · NOTE SÉLECTIONNÉE"));
+        ins.removeFromTop (4.0f);
+        auto big = ins.removeFromTop (46.0f);
+        g.setColour (selTitle.isEmpty() ? muted : text);
+        g.setFont (sans (selTitle.isEmpty() ? 22.0f : 40.0f, true));
+        const auto title = selTitle.isEmpty() ? juce::String::fromUTF8 ("Aucune") : selTitle;
+        g.drawText (title, big, juce::Justification::centredLeft);
+        const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), title);
+        g.setColour (accent2);
+        g.setFont (mono (15.0f));
+        g.drawText (selCents, big.withTrimmedLeft (tw + 12.0f).withTrimmedTop (14.0f), juce::Justification::centredLeft);
+        g.setColour (muted);
+        g.setFont (sans (12.5f));
+        g.drawFittedText (selInfo, ins.removeFromTop (30.0f).toNearestInt(), juce::Justification::topLeft, 2, 0.9f);
+
+        if (tab == 1)
+        {
+            const bool sel = ! roll.getSelection().empty();
+            label (vibSlider, "Vibrato", juce::String ((int) vibSlider.getValue()) + " %");
+            const int tv = (int) transSlider.getValue();
+            label (transSlider, "Transition", tv < 45 ? juce::String ("franche") : (tv > 55 ? juce::String::fromUTF8 ("glissée") : juce::String ("naturelle")));
+            g.setColour (muted);
+            g.setFont (sans (10.5f));
+            auto tb = transSlider.getBounds().toFloat().translated (0.0f, 20.0f).withHeight (14.0f);
+            g.drawText ("franche", tb, juce::Justification::centredLeft);
+            g.drawText ("naturelle", tb, juce::Justification::centred);
+            g.drawText (juce::String::fromUTF8 ("glissée"), tb, juce::Justification::centredRight);
+            auto inf = juce::Rectangle<float> ((float) exprResetBtn.getX(), (float) exprResetBtn.getBottom() + 10.0f, (float) exprResetBtn.getWidth(), 34.0f);
+            g.setFont (sans (12.0f));
+            g.drawFittedText (sel ? juce::String::fromUTF8 ("S'applique aux notes sélectionnées.\nLa courbe cyan montre le résultat.")
+                                  : juce::String::fromUTF8 ("Sélectionne des notes (Ctrl + A : toutes)\npour régler leur expression."),
+                              inf.toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
+        }
+        else
+        {
+            label (keyBox, juce::String::fromUTF8 ("Tonalité"), {});
+            label (amount, "Force de correction", juce::String ((int) amount.getValue()) + " %");
+            label (drift, juce::String::fromUTF8 ("Garder la dérive naturelle"), juce::String ((int) drift.getValue()) + " %");
+        }
+    }
+    else if (mode == modeChoir)
+    {
+        heading();
+        const float hy = (float) choirChip[0].getY() - 18.0f;
         g.setFont (sans (11.0f));
         g.setColour (muted);
-        g.drawText (juce::String::fromUTF8 ("VOIX (EMPILABLES)"), juce::Rectangle<float> ((float) choirChip[0].getX(), hy, 100.0f, 14.0f), juce::Justification::centredLeft);
+        g.drawText (juce::String::fromUTF8 ("VOIX (EMPILABLES)"), juce::Rectangle<float> ((float) choirChip[0].getX(), hy, 110.0f, 14.0f), juce::Justification::centredLeft);
         g.drawText ("VOLUME", voiceVol[0].getBounds().toFloat().withY (hy).withHeight (14.0f), juce::Justification::centred);
         g.drawText (juce::String::fromUTF8 ("G ↔ D"), voicePanS[0].getBounds().toFloat().withY (hy).withHeight (14.0f), juce::Justification::centred);
         label (choirLevel, juce::String::fromUTF8 ("Volume du chœur"), juce::String ((int) choirLevel.getValue()) + " %");
-        auto info = juce::Rectangle<float> ((float) choirListenBtn.getX(), (float) choirListenBtn.getBottom() + 6.0f,
-                                            (float) choirListenBtn.getWidth(), 16.0f);
+        auto inf = juce::Rectangle<float> ((float) releaseAllBtn.getX(), (float) releaseAllBtn.getBottom() + 10.0f, (float) releaseAllBtn.getWidth(), 56.0f);
+        const juce::String state = session.isChoirBusy() ? juce::String::fromUTF8 ("calcul…")
+                                 : (session.getChoirMask() == 0 ? juce::String::fromUTF8 ("choisis une voix") : juce::String::fromUTF8 ("prêt"));
         g.setColour (muted);
         g.setFont (sans (12.0f));
-        const juce::String state = session.isChoirBusy() ? juce::String::fromUTF8 ("calcul…")
-                                 : (session.getChoirMask() == 0 ? juce::String::fromUTF8 ("choisis une voix")
-                                                                : juce::String::fromUTF8 ("prêt"));
-        g.drawFittedText (juce::String::fromUTF8 ("Gamme : ") + juce::String::fromUTF8 (keyName (k).c_str()) + juce::String::fromUTF8 (" · chœur ") + state,
-                          info.toNearestInt(), juce::Justification::centredLeft, 1, 0.9f);
+        g.drawFittedText (juce::String::fromUTF8 ("Gamme : ") + juce::String::fromUTF8 (keyName (currentKey()).c_str()) + juce::String::fromUTF8 (" · chœur ") + state
+                              + juce::String::fromUTF8 ("\nGlisse une note violette pour l'essayer ailleurs.\nDouble-clic : la libérer."),
+                          inf.toNearestInt(), juce::Justification::topLeft, 3, 0.9f);
+    }
+    else if (mode == modeMidi)
+    {
+        heading();
+        auto box = juce::Rectangle<float> ((float) midiSrcBtn[0].getX(), (float) midiSrcBtn[0].getBottom() + 14.0f,
+                                           (float) (midiSrcBtn[2].getRight() - midiSrcBtn[0].getX()), 56.0f);
+        g.setColour (bg);
+        g.fillRoundedRectangle (box, 12.0f);
+        g.setColour (line);
+        g.drawRoundedRectangle (box, 12.0f, 1.0f);
+        auto bi = box.reduced (12.0f, 8.0f);
+        g.setColour (muted);
+        g.setFont (sans (12.0f));
+        g.drawText ("Notes MIDI", bi.removeFromTop (16.0f), juce::Justification::centredLeft);
+        g.setColour (text);
+        g.setFont (mono (18.0f));
+        g.drawText (juce::String ((int) session.getNotes().size()), bi, juce::Justification::centredLeft);
+        g.setColour (muted);
+        g.setFont (sans (12.5f));
+        g.drawFittedText (juce::String::fromUTF8 ("Une note MIDI par note chantée, à la hauteur corrigée. "
+                                                  "Glisse la carte sur une piste d'instrument.\n\n"
+                                                  "En préparation : alléger le MIDI (durée minimale, fusion, seuil) "
+                                                  "et les sources guitare et basse."),
+                          box.withY (box.getBottom() + 14.0f).withHeight (110.0f).toNearestInt(), juce::Justification::topLeft, 7, 0.9f);
+    }
+    else
+    {
+        heading();
+        g.setColour (muted);
+        g.setFont (sans (13.0f));
+        g.drawFittedText (juce::String::fromUTF8 ("Version ") + JucePlugin_VersionString + juce::String::fromUTF8 (" · licence AGPL-3.0\n"
+                              "Logiciel libre et non commercial.\nMoteurs : Signalsmith Stretch, JUCE 8, ARA 2.2.\n\n"
+                              "Tout est calculé sur ton ordinateur : rien n'est envoyé sur internet."),
+                          ins.removeFromTop (120.0f).toNearestInt(), juce::Justification::topLeft, 6, 0.9f);
     }
 
-    g.setColour (muted);
-    g.setFont (sans (11.0f));
-    g.drawText (juce::String::fromUTF8 ("ENVOYER VERS LE DAW"), juce::Rectangle<float> ((float) audioCard.getX(), (float) audioCard.getY() - 20.0f, (float) audioCard.getWidth(), 16.0f),
-                juce::Justification::centredLeft);
+    if (mode != modeSettings)
+    {
+        g.setColour (muted);
+        g.setFont (sans (11.0f));
+        g.drawText (juce::String::fromUTF8 ("ENVOYER VERS LE DAW"), juce::Rectangle<float> ((float) audioCard.getX(), (float) audioCard.getY() - 20.0f, (float) audioCard.getWidth(), 16.0f),
+                    juce::Justification::centredLeft);
+    }
 
     // ---- Barre d'état --------------------------------------------------------
     g.setColour (panel);
@@ -831,37 +1018,59 @@ void SolfaEditor::paint (juce::Graphics& g)
     g.drawHorizontalLine (footerArea.getY(), 0.0f, (float) getWidth());
     auto ft = footerArea.reduced (18, 0).toFloat();
     const auto st = session.getState();
-    g.setColour (st == Session::State::ready ? ok : (st == Session::State::error ? juce::Colour (0xffff6b6b) : muted));
+    g.setColour (st == Session::State::ready ? mc : (st == Session::State::error ? juce::Colour (0xffff6b6b) : muted));
     g.fillEllipse (ft.getX(), ft.getCentreY() - 4.0f, 8.0f, 8.0f);
     ft.removeFromLeft (18.0f);
-    const auto notes = session.getNotes();
-    float devSum = 0.0f;
-    for (auto& n : notes) devSum += std::abs ((n.editedPitch() - std::round (n.editedPitch())) * 100.0f);
-    juce::String status = session.getStatusText();
-    if (st == Session::State::ready)
-    {
-        const juce::String dot (juce::CharPointer_UTF8 (" · "));
-        status += dot + juce::String ((int) notes.size()) + " notes" + dot + juce::String (sr / 1000.0, 1) + " kHz" + dot
-                  + juce::String (juce::CharPointer_UTF8 ("écart moyen à la note juste : "))
-                  + juce::String (juce::roundToInt (notes.empty() ? 0.0f : devSum / (float) notes.size())) + " cents";
-    }
     g.setColour (muted);
     g.setFont (sans (12.5f));
-    g.drawText (status, ft, juce::Justification::centredLeft);
- if (toastTime > 0.0f)
+    g.drawText (footerStatus(), ft, juce::Justification::centredLeft);
+    if (toastTime > 0.0f)
     {
         g.setFont (sans (12.5f, true));
         g.setColour (ok.withAlpha (juce::jlimit (0.0f, 1.0f, toastTime)));
-        g.drawText (toast, ft.withTrimmedRight (200.0f), juce::Justification::centredRight);
+        g.drawText (toast, ft.withTrimmedRight (230.0f), juce::Justification::centredRight);
     }
-    g.setColour (muted);
-    g.setFont (mono (11.0f));
-    g.drawText ((processor.isStandalone() ? juce::String ("AUTONOME")
+    const juce::String tag = (processor.isStandalone() ? juce::String ("AUTONOME")
                 : processor.isUsingAra() ? juce::String::fromUTF8 ("PLUGIN · ARA")
                 : (session.isFromCapture() ? juce::String::fromUTF8 ("PLUGIN · PISTE CAPTURÉE") : juce::String ("PLUGIN"))
                   + juce::String::fromUTF8 (" · ") + processor.araStatus())
-                + juce::String::fromUTF8 (" · v") + JucePlugin_VersionString,
-                ft, juce::Justification::centredRight);
+                + juce::String::fromUTF8 (" · v") + JucePlugin_VersionString;
+    g.setFont (mono (11.0f));
+    const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), tag) + 16.0f;
+    auto tagR = juce::Rectangle<float> (ft.getRight() - tw, ft.getCentreY() - 11.0f, tw, 22.0f);
+    g.setColour (line);
+    g.drawRoundedRectangle (tagR, 6.0f, 1.0f);
+    g.setColour (muted);
+    g.drawText (tag, tagR, juce::Justification::centred);
+}
+
+juce::String SolfaEditor::footerStatus() const
+{
+    const auto st = session.getState();
+    if (st != Session::State::ready)
+        return session.getStatusText();
+    const juce::String dot = juce::String::fromUTF8 (" · ");
+    const auto notes = session.getNotes();
+    if (mode == modeChoir)
+    {
+        static const char* styles[3] = { "Classique", "Pop", "Choral" };
+        int voices = 0;
+        for (int k = 0; k < 4; ++k) voices += (session.getChoirMask() >> k) & 1;
+        const auto locks = session.getChoirLocks().size();
+        return juce::String::fromUTF8 (keyName (currentKey()).c_str()) + dot + juce::String (voices) + " voix"
+               + dot + "style " + styles[juce::jlimit (0, 2, session.getChoirStyle())]
+               + (locks > 0 ? dot + juce::String ((int) locks) + juce::String::fromUTF8 (locks > 1 ? " notes verrouillées" : " note verrouillée") : juce::String());
+    }
+    if (mode == modeMidi)
+        return juce::String ((int) notes.size()) + " notes MIDI" + dot + "voix" + dot
+               + (session.listenEdited.load() ? juce::String::fromUTF8 ("hauteurs corrigées") : juce::String::fromUTF8 ("hauteurs d'origine (Avant)"));
+    if (mode == modeSettings)
+        return juce::String::fromUTF8 ("Les réglages sont enregistrés avec le projet");
+    float devSum = 0.0f;
+    for (auto& n : notes) devSum += std::abs ((n.editedPitch() - std::round (n.editedPitch())) * 100.0f);
+    return session.getStatusText() + dot + juce::String ((int) notes.size()) + " notes" + dot + juce::String (session.getSampleRate() / 1000.0, 1) + " kHz" + dot
+           + juce::String::fromUTF8 ("écart moyen à la note juste : ")
+           + juce::String (juce::roundToInt (notes.empty() ? 0.0f : devSum / (float) notes.size())) + " cents";
 }
 
 //==============================================================================
@@ -882,8 +1091,21 @@ void SolfaEditor::timerCallback()
     }
     const bool capturing = session.isCaptureArmed();
     const bool ready = st == Session::State::ready && ! capturing;
-    empty.setVisible (! ready);
-    if (! ready) { empty.time += dt; empty.repaint(); }
+    if (session.uiMode.load() != mode) setMode (session.uiMode.load()); // projet rechargé
+    empty.setVisible (! ready && mode != modeSettings);
+    if (! ready && mode != modeSettings) { empty.time += dt; empty.repaint(); }
+    if (modeBar.tick (dt))
+    {
+        // la couleur du mode glisse : filet de l'en-tête, bouton lecture, inspecteur, point d'état
+        for (auto* b : { &playBtn, &loopBtn })
+        {
+            b->tint = modeBar.currentColour();
+            b->repaint();
+        }
+        repaint (headerArea.withTop (headerArea.getBottom() - 2));
+        repaint (inspectorArea.withHeight (40));
+        repaint (footerArea);
+    }
 
     for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn, &helpBtn })
         b->tick (dt);
@@ -891,7 +1113,13 @@ void SolfaEditor::timerCallback()
     for (auto* c : { &audioCard, &midiCard }) { c->setEnabled (ready); c->tick (dt); }
     choirCard.setEnabled (ready && session.getChoirMask() != 0 && ! session.isChoirBusy());
     choirCard.tick (dt);
-    if (choirTab && (session.isChoirBusy() != lastChoirBusy)) { lastChoirBusy = session.isChoirBusy(); repaint (inspectorArea); }
+    if (mode == modeChoir && (session.isChoirBusy() != lastChoirBusy)) { lastChoirBusy = session.isChoirBusy(); repaint (inspectorArea); }
+    if (mode == modeChoir)
+    {
+        const auto nLocks = session.getChoirLocks().size();
+        releaseAllBtn.setEnabled (nLocks > 0);
+        if (nLocks != lastLockCount) { lastLockCount = nLocks; repaint (footerArea); }
+    }
     if (toastTime > 0.0f) { toastTime -= dt; repaint (footerArea); }
 
     roll.refresh();
@@ -911,7 +1139,7 @@ void SolfaEditor::timerCallback()
     undoBtn.setEnabled (session.getUndoManager().canUndo());
     redoBtn.setEnabled (session.getUndoManager().canRedo());
     for (auto* b : { (juce::Component*) &playBtn, (juce::Component*) &stopBtn, (juce::Component*) &exportBtn,
-                     (juce::Component*) &correctAllBtn, (juce::Component*) &fitBtn })
+                     (juce::Component*) &correctAllBtn, (juce::Component*) &fitBtn, (juce::Component*) &beforeBtn, (juce::Component*) &afterBtn })
         b->setEnabled (ready);
 
    #if SOLFA_DEV_HOOKS
@@ -924,7 +1152,8 @@ void SolfaEditor::timerCallback()
         roll.selectOnly (4);
         session.setChoirMask (1 | 2);
         for (int k = 0; k < 4; ++k) choirChip[k].setToggleState ((session.getChoirMask() >> k) & 1, juce::dontSendNotification);
-        showTab (2);
+        const auto devMode = juce::SystemStats::getEnvironmentVariable ("SOLFA_DEV_MODE", "1").getIntValue();
+        setMode (devMode, false);
         session.rangeStart = (int64_t) (0.75 * session.getSampleRate());
         session.rangeEnd = (int64_t) (3.6 * session.getSampleRate());
     }
@@ -1095,23 +1324,75 @@ void SolfaEditor::applyExpression (bool vibrato)
 
 void SolfaEditor::showTab (int which)
 {
-    tab = which;
-    const bool choir = which == 2;
-    choirTab = choir;
-    tabTune.setToggleState (which == 0, juce::dontSendNotification);
-    tabExpr.setToggleState (which == 1, juce::dontSendNotification);
-    tabChoir.setToggleState (choir, juce::dontSendNotification);
-    for (juce::Component* c : { (juce::Component*) &keyBox, (juce::Component*) &amount, (juce::Component*) &drift,
+    tab = juce::jlimit (0, 1, which);
+    applyMode();
+}
+
+void SolfaEditor::setMode (int m, bool animate)
+{
+    m = juce::jlimit (0, (int) modeCount - 1, m);
+    const bool changed = m != mode;
+    mode = m;
+    session.uiMode = m;
+    modeBar.setMode (m, animate);
+    if (! animate) { playBtn.tint = modeColour (m); loopBtn.tint = modeColour (m); }
+    // les boutons « actifs » et les curseurs prennent la couleur du mode
+    lnf.setColour (juce::TextButton::buttonOnColourId, modeColour (m));
+    lnf.setColour (juce::Slider::trackColourId, modeColour (m));
+    sendLookAndFeelChange();
+    applyMode();
+    juce::ignoreUnused (changed);
+}
+
+void SolfaEditor::refreshStyleButtons()
+{
+    const int st = session.getChoirStyle(); // 0 classique, 1 pop, 2 choral
+    styleBtn[0].setToggleState (st == 1, juce::dontSendNotification);
+    styleBtn[1].setToggleState (st == 2, juce::dontSendNotification);
+    styleBtn[2].setToggleState (st == 0, juce::dontSendNotification);
+}
+
+void SolfaEditor::applyMode()
+{
+    const bool ed = mode == modeEditor, ch = mode == modeChoir, mi = mode == modeMidi, se = mode == modeSettings;
+
+    // Le menu de tonalité sert en Justesse et dans les Réglages : on le déplace
+    if (se && keyBox.getParentComponent() != &settings) { settings.addAndMakeVisible (keyBox); settings.keyCtl = &keyBox; }
+    if (! se && keyBox.getParentComponent() != this)    { addChildComponent (keyBox); settings.keyCtl = nullptr; }
+
+    roll.setVisible (! se);
+    settings.setVisible (se);
+    if (! se) roll.setMode (mode);
+    for (auto* c : { (juce::Component*) &beforeBtn, (juce::Component*) &afterBtn, (juce::Component*) &fitBtn, (juce::Component*) &helpBtn })
+        c->setVisible (! se);
+
+    tabTune.setVisible (ed);
+    tabExpr.setVisible (ed);
+    tabTune.setToggleState (tab == 0, juce::dontSendNotification);
+    tabExpr.setToggleState (tab == 1, juce::dontSendNotification);
+    for (juce::Component* c : { (juce::Component*) &amount, (juce::Component*) &drift,
                                 (juce::Component*) &correctSelBtn, (juce::Component*) &resetBtn, (juce::Component*) &correctAllBtn })
-        c->setVisible (which == 0);
+        c->setVisible (ed && tab == 0);
+    if (! se) keyBox.setVisible (ed && tab == 0);
     for (juce::Component* c : { (juce::Component*) &vibSlider, (juce::Component*) &transSlider, (juce::Component*) &exprResetBtn })
-        c->setVisible (which == 1);
-    for (auto& chip : choirChip) chip.setVisible (choir);
-    for (int k = 0; k < 4; ++k) { voiceVol[k].setVisible (choir); voicePanS[k].setVisible (choir); }
-    choirLevel.setVisible (choir);
-    choirStyleBox.setVisible (choir);
-    choirListenBtn.setVisible (choir);
-    repaint (inspectorArea);
+        c->setVisible (ed && tab == 1);
+
+    for (auto& chip : choirChip) chip.setVisible (ch);
+    for (int k = 0; k < 4; ++k) { voiceVol[k].setVisible (ch); voicePanS[k].setVisible (ch); }
+    for (auto& b : styleBtn) b.setVisible (ch);
+    choirLevel.setVisible (ch);
+    choirListenBtn.setVisible (ch);
+    releaseAllBtn.setVisible (ch);
+    if (ch) refreshStyleButtons();
+    for (auto& b : midiSrcBtn) b.setVisible (mi);
+
+    audioCard.setVisible (ed);
+    choirCard.setVisible (ch);
+    midiCard.setVisible (mi);
+
+    resized();
+    settings.resized();
+    repaint();
 }
 
 void SolfaEditor::updateAB()
@@ -1135,6 +1416,7 @@ bool SolfaEditor::keyPressed (const juce::KeyPress& k)
     const auto mods = k.getModifiers();
     const bool cmd = mods.isCommandDown() || mods.isCtrlDown();
     if (k == juce::KeyPress::spaceKey)                         { togglePlay(); return true; }
+    if (! cmd && ! mods.isAltDown() && k.getKeyCode() >= '1' && k.getKeyCode() <= '4') { setMode (k.getKeyCode() - '1'); return true; }
     if (cmd && k.getKeyCode() == 'Z' && mods.isShiftDown())   { session.getUndoManager().redo(); return true; }
     if (cmd && k.getKeyCode() == 'Z')                          { session.getUndoManager().undo(); return true; }
     if (cmd && k.getKeyCode() == 'Y')                          { session.getUndoManager().redo(); return true; }

@@ -92,6 +92,7 @@ public:
     std::atomic<bool> playing { false };
     std::atomic<bool> loop { true };
     std::atomic<bool> listenEdited { true }; // Avant / Après
+    std::atomic<int> uiMode { 0 };          // mode de travail affiché (0 éditeur, 1 chœur, 2 MIDI, 3 réglages)
     std::atomic<int64_t> playhead { 0 };
 
     // ---- Capture de la piste depuis le DAW (mode plugin) -------------------

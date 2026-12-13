@@ -38,6 +38,7 @@ LookAndFeel::LookAndFeel()
     setColour (juce::ResizableWindow::backgroundColourId, bg);
     setColour (juce::TextButton::buttonColourId, panel2);
     setColour (juce::TextButton::buttonOnColourId, accent);
+    setColour (juce::Slider::trackColourId, accent);
     setColour (juce::TextButton::textColourOffId, text);
     setColour (juce::TextButton::textColourOnId, onAccent);
     setColour (juce::ComboBox::outlineColourId, line);
@@ -110,7 +111,7 @@ void LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int 
     g.fillRoundedRectangle (track, 3.0f);
     g.setColour (line);
     g.drawRoundedRectangle (track, 3.0f, 1.0f);
-    g.setColour (accent);
+    g.setColour (slider.findColour (juce::Slider::trackColourId)); // couleur du mode de travail
     if (bipolar)
     {
         const float mid = track.getCentreX();

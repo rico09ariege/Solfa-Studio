@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include "ModeBar.h"
 #include "PianoRoll.h"
 #include "PluginProcessor.h"
 #include "Theme.h"
@@ -19,6 +20,7 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
     void tick (float dt);
     float pulse = 0.0f; // animation (enregistrement)
+    juce::Colour tint { solfa::theme::accent }; // couleur du bouton principal (suit le mode)
 private:
     Icon icon;
     bool primary;
@@ -62,6 +64,23 @@ private:
     float hoverAmt = 0.0f, shimmer = 0.0f, done = 0.0f, lift = 0.0f;
 };
 
+/** Page « Réglages » : des cartes pour ce qui n'a pas besoin d'être sous les yeux en permanence. */
+class SettingsPage : public juce::Component
+{
+public:
+    explicit SettingsPage (bool standalone);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    juce::TextButton folderBtn { juce::String::fromUTF8 ("Ouvrir le dossier") };
+    juce::TextButton helpOpenBtn { juce::String::fromUTF8 ("Afficher les gestes") };
+    juce::Component* keyCtl = nullptr;    // menu de tonalité (prêté par l'éditeur)
+    juce::Component* exportCtl = nullptr; // bouton d'export
+    juce::String modeText, keyText;
+private:
+    std::array<juce::Rectangle<int>, 6> cards;
+    bool standalone;
+};
+
 class SolfaEditor : public juce::AudioProcessorEditor,
                     public juce::FileDragAndDropTarget,
                     private juce::Timer
@@ -91,6 +110,9 @@ private:
     void nudgeSelection (float semis);
     void updateInspector();
     void showError (const juce::String&);
+    void setMode (int m, bool animate = true);
+    void applyMode();
+    juce::String footerStatus() const;
 
     SolfaProcessor& processor;
     solfa::Session& session;
@@ -98,6 +120,9 @@ private:
 
     solfa::PianoRoll roll;
     EmptyState empty;
+    solfa::ModeBar modeBar;
+    SettingsPage settings;
+    int mode = solfa::modeEditor;
 
     IconButton openBtn { "Ouvrir un fichier", IconButton::Icon::open };
     IconButton playBtn { "Lecture / pause (espace)", IconButton::Icon::play, true };
@@ -124,10 +149,17 @@ private:
     DragCard midiCard { session, DragCard::Kind::midi };
     DragCard choirCard { session, DragCard::Kind::choir };
 
-    // Onglets de l'inspecteur
-    juce::TextButton tabTune { "Justesse" }, tabExpr { "Expression" }, tabChoir { juce::String::fromUTF8 ("Chœur") };
-    int tab = 0; // 0 justesse, 1 expression, 2 chœur
-    bool choirTab = false, lastChoirBusy = false;
+    // Mode éditeur : deux onglets
+    juce::TextButton tabTune { "Justesse" }, tabExpr { "Expression" };
+    int tab = 0; // 0 justesse, 1 expression
+    bool lastChoirBusy = false;
+    size_t lastLockCount = 0;
+    // Mode chœur
+    juce::TextButton styleBtn[3] { juce::TextButton ("Pop"), juce::TextButton ("Choral"), juce::TextButton ("Classique") };
+    juce::TextButton releaseAllBtn { juce::String::fromUTF8 ("Libérer les notes verrouillées") };
+    void refreshStyleButtons();
+    // Mode audio → MIDI
+    juce::TextButton midiSrcBtn[3] { juce::TextButton ("Voix"), juce::TextButton ("Guitare"), juce::TextButton ("Basse") };
     void showTab (int which);
     juce::Slider vibSlider, transSlider;
     juce::TextButton exprResetBtn { juce::String::fromUTF8 ("Expression d'origine") };
@@ -136,7 +168,6 @@ private:
     juce::TextButton choirChip[4] { juce::TextButton (juce::String::fromUTF8 ("Tierce ↑")), juce::TextButton (juce::String::fromUTF8 ("Quinte ↑")),
                                     juce::TextButton (juce::String::fromUTF8 ("Tierce ↓")), juce::TextButton (juce::String::fromUTF8 ("Octave ↑")) };
     juce::Slider choirLevel;
-    juce::ComboBox choirStyleBox;
     juce::Slider voiceVol[4], voicePanS[4];
     juce::TextButton choirListenBtn { juce::String::fromUTF8 ("Entendre le chœur avec la voix") };
     juce::String toast;

@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "Session.h"
 #include "PianoRoll.h"
+#include "PluginEditor.h"
+#include "PluginProcessor.h"
 #include "PitchAnalyzer.h"
 #include "NoteSegmenter.h"
 #include <cmath>
@@ -237,6 +239,31 @@ int main()
     }
     check (s.clearChoirLocks (-1) == 1 && s.getChoirLocks().empty(), "tout libérer");
     waitReady (s);
+
+    // 8. Fenêtre : les quatre modes de travail
+    {
+        SolfaProcessor proc;
+        auto& ps = proc.getSession();
+        ps.setProcessingSampleRate (sr);
+        check (ps.loadFile (wav, err), "fenêtre : chargement");
+        waitReady (ps);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+        check (ed != nullptr, "fenêtre créée");
+        for (int m : { 1, 2, 3, 0, 3, 1 })
+        {
+            ed->keyPressed (juce::KeyPress ('1' + m));
+            check (ps.uiMode.load() == m, (std::string ("touche ") + std::to_string (m + 1) + " : mode " + std::to_string (m)).c_str());
+        }
+        ed->setSize (980, 600); // taille minimale : rien ne doit planter
+        for (int m = 0; m < 4; ++m) { ed->keyPressed (juce::KeyPress ('1' + m)); ed->createComponentSnapshot (ed->getLocalBounds()); }
+        ed->keyPressed (juce::KeyPress ('2'));
+        juce::MemoryBlock mb;
+        proc.getStateInformation (mb);
+        SolfaProcessor proc2;
+        proc2.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (proc2.getSession().uiMode.load() == 1, "le mode choisi est enregistré avec le projet");
+        ed.reset();
+    }
 
     std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ÉCHOUENT", failures, failures > 1 ? "s" : "");
     return failures == 0 ? 0 : 1;

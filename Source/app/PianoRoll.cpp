@@ -164,6 +164,11 @@ void PianoRoll::mergeNotes (int first)
 void PianoRoll::cutAtMouse()
 {
     const auto p = getMouseXYRelative().toFloat();
+    if (rollMode != 0)
+    {
+        if (onMessage) onMessage (juce::String::fromUTF8 ("La coupe des notes se fait dans le mode Éditeur (touche 1)."));
+        return;
+    }
     const int h = hitNote (p);
     if (h < 0)
     {
@@ -262,6 +267,18 @@ void PianoRoll::tick (float dt)
         lockCache = Session::locksPerNote (session.getChoirLocks(), notes, session.getSampleRate());
         moving = true;
     }
+    {
+        // Fondu entre les modes
+        const float tl = rollMode == 0 ? 1.0f : (rollMode == 1 ? 0.38f : 0.22f);
+        const float tg = rollMode == 0 ? 0.45f : (rollMode == 1 ? 1.0f : 0.0f);
+        const float tm = rollMode == 2 ? 1.0f : 0.0f;
+        const float km = smoothFactor (dt, 0.08f);
+        for (auto [cur, tgt] : { std::pair<float*, float> { &leadAmt, tl }, { &ghostAmt, tg }, { &midiAmt, tm } })
+        {
+            if (std::abs (tgt - *cur) > 0.002f) { *cur += (tgt - *cur) * km; moving = true; }
+            else *cur = tgt;
+        }
+    }
     updateGhostTargets();
     const float kc = smoothFactor (dt, 0.07f);
     for (int v = 0; v < 4; ++v)
@@ -281,6 +298,17 @@ void PianoRoll::tick (float dt)
 
     if (moving)
         repaint();
+}
+
+void PianoRoll::setMode (int m)
+{
+    m = juce::jlimit (0, 2, m);
+    if (m == rollMode) return;
+    rollMode = m;
+    if (drag == Drag::notes || drag == Drag::choir) drag = Drag::none;
+    hover = -1;
+    choirHover = {};
+    repaint();
 }
 
 juce::String PianoRoll::voiceName (int voice)
@@ -327,8 +355,8 @@ juce::Rectangle<float> PianoRoll::ghostBounds (int note, float pitch) const
 
 PianoRoll::GhostHit PianoRoll::hitChoir (juce::Point<float> p) const
 {
-    if (session.getChoirMask() == 0 || ! session.listenEdited.load() || p.x < (float) keysWidth || p.y < (float) rulerHeight)
-        return {};
+    if (rollMode != 1 || session.getChoirMask() == 0 || ! session.listenEdited.load() || p.x < (float) keysWidth || p.y < (float) rulerHeight)
+        return {}; // les notes du chœur ne se touchent qu'en mode chœur
     for (int v = 3; v >= 0; --v)
     {
         const auto& anim = ghostAnim[(size_t) v];
@@ -563,10 +591,93 @@ juce::Path PianoRoll::blobShape (int i, juce::Rectangle<float> b) const
 
 int PianoRoll::hitNote (juce::Point<float> p) const
 {
+    if (rollMode != 0) return -1; // les notes de la voix ne se touchent qu'en mode éditeur
     for (int i = (int) notes.size() - 1; i >= 0; --i)
         if (blobBounds (i).expanded (0.0f, 4.0f).contains (p))
             return i;
     return -1;
+}
+
+//==============================================================================
+// Voix du chœur : fantômes violets aux hauteurs d'harmonie.
+// Une note déplacée à la main est « verrouillée » : trait plein et petit cadenas.
+void PianoRoll::drawGhosts (juce::Graphics& g, juce::Rectangle<float> area)
+{
+    // Une note déplacée à la main est « verrouillée » : trait plein et petit cadenas.
+    if (session.getChoirMask() != 0 && session.listenEdited.load() && ghostAmt > 0.01f)
+    {
+        const juce::Colour violet (0xffc4a1ff);
+        for (int v = 0; v < 4; ++v)
+        {
+            const auto& anim = ghostAnim[(size_t) v];
+            for (int i = 0; i < (int) std::min (anim.size(), notes.size()); ++i)
+            {
+                if (anim[(size_t) i] < 0.0f) continue;
+                const float ap = ((size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f) * ghostAmt;
+                const auto b = ghostBounds (i, anim[(size_t) i]);
+                if (b.getRight() < area.getX() || b.getX() > area.getRight()) continue;
+                const bool dragged = drag == Drag::choir && choirDrag.voice == v && choirDrag.note == i;
+                const bool locked = dragged || ((size_t) v < lockCache.size() && (size_t) i < lockCache[(size_t) v].size()
+                                                && lockCache[(size_t) v][(size_t) i] >= 0);
+                const bool hovered = choirHover.voice == v && choirHover.note == i;
+                const float rr = b.getHeight() * 0.5f;
+                g.setColour (violet.withAlpha ((locked ? 0.48f : 0.26f) * ap + (hovered ? 0.12f : 0.0f)));
+                g.fillRoundedRectangle (b, rr);
+                g.setColour (violet.withAlpha ((locked || hovered ? 1.0f : 0.85f) * ap));
+                g.drawRoundedRectangle (b, rr, locked ? 1.6f : 1.0f);
+                if (locked && b.getWidth() > 16.0f && b.getHeight() > 7.0f)
+                {
+                    // petit cadenas : anse + corps
+                    const float sz = juce::jmin (b.getHeight() * 0.62f, 9.0f);
+                    const juce::Rectangle<float> body (b.getX() + rr * 0.7f, b.getCentreY() - sz * 0.1f, sz * 0.8f, sz * 0.55f);
+                    juce::Path shackle;
+                    shackle.addCentredArc (body.getCentreX(), body.getY(), sz * 0.24f, sz * 0.3f, 0.0f,
+                                           -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
+                    g.setColour (juce::Colour (0xff1b1530).withAlpha (0.9f * ap));
+                    g.strokePath (shackle, juce::PathStrokeType (1.1f));
+                    g.fillRoundedRectangle (body, 1.0f);
+                }
+                if (dragged)
+                {
+                    g.setColour (violet);
+                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                    g.drawText (noteName (choirDragPitch) + "  " + voiceName (v),
+                                juce::Rectangle<float> (b.getRight() + 6.0f, b.getCentreY() - 9.0f, 140.0f, 18.0f),
+                                juce::Justification::centredLeft);
+                }
+            }
+        }
+    }
+
+}
+
+// Notes MIDI (mode audio → MIDI) : une note par note chantée, à la hauteur corrigée
+void PianoRoll::drawMidi (juce::Graphics& g, juce::Rectangle<float> area)
+{
+    if (midiAmt < 0.01f) return;
+    const juce::Colour cyan (0xff5cc8ff);
+    for (int i = 0; i < (int) notes.size(); ++i)
+    {
+        const auto b0 = blobBounds (i);
+        if (b0.getRight() < area.getX() || b0.getX() > area.getRight()) continue;
+        const float ap = ((size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f) * midiAmt;
+        const int m = (int) std::lround (session.listenEdited.load() ? notes[(size_t) i].editedPitch() : notes[(size_t) i].pitchCenter);
+        const float h = juce::jlimit (6.0f, 20.0f, view.semitoneH * 0.55f);
+        const juce::Rectangle<float> r (b0.getX(), pitchToY ((float) m) - h * 0.5f, b0.getWidth(), h);
+        juce::Path p;
+        p.addRoundedRectangle (r, 3.0f);
+        juce::DropShadow (cyan.withAlpha (0.40f * ap), 12, {}).drawForPath (g, p);
+        g.setColour (cyan.withAlpha (0.85f * ap));
+        g.fillPath (p);
+        g.setColour (cyan.brighter (0.4f).withAlpha (ap));
+        g.strokePath (p, juce::PathStrokeType (1.0f));
+        if (r.getWidth() > 34.0f && h >= 11.0f)
+        {
+            g.setColour (bg.withAlpha (0.9f * ap));
+            g.setFont (mono (10.0f));
+            g.drawText (noteName (m), r.reduced (5.0f, 0.0f), juce::Justification::centredLeft, false);
+        }
+    }
 }
 
 void PianoRoll::resized()
@@ -622,53 +733,12 @@ void PianoRoll::paint (juce::Graphics& g)
     g.saveState();
     g.reduceClipRegion (area.toNearestInt());
 
-    // ---- Voix du chœur : fantômes violets aux hauteurs d'harmonie ---------
-    // Une note déplacée à la main est « verrouillée » : trait plein et petit cadenas.
-    if (session.getChoirMask() != 0 && session.listenEdited.load())
-    {
-        const juce::Colour violet (0xffc4a1ff);
-        for (int v = 0; v < 4; ++v)
-        {
-            const auto& anim = ghostAnim[(size_t) v];
-            for (int i = 0; i < (int) std::min (anim.size(), notes.size()); ++i)
-            {
-                if (anim[(size_t) i] < 0.0f) continue;
-                const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
-                const auto b = ghostBounds (i, anim[(size_t) i]);
-                if (b.getRight() < area.getX() || b.getX() > area.getRight()) continue;
-                const bool dragged = drag == Drag::choir && choirDrag.voice == v && choirDrag.note == i;
-                const bool locked = dragged || ((size_t) v < lockCache.size() && (size_t) i < lockCache[(size_t) v].size()
-                                                && lockCache[(size_t) v][(size_t) i] >= 0);
-                const bool hovered = choirHover.voice == v && choirHover.note == i;
-                const float rr = b.getHeight() * 0.5f;
-                g.setColour (violet.withAlpha ((locked ? 0.48f : 0.26f) * ap + (hovered ? 0.12f : 0.0f)));
-                g.fillRoundedRectangle (b, rr);
-                g.setColour (violet.withAlpha ((locked || hovered ? 1.0f : 0.85f) * ap));
-                g.drawRoundedRectangle (b, rr, locked ? 1.6f : 1.0f);
-                if (locked && b.getWidth() > 16.0f && b.getHeight() > 7.0f)
-                {
-                    // petit cadenas : anse + corps
-                    const float sz = juce::jmin (b.getHeight() * 0.62f, 9.0f);
-                    const juce::Rectangle<float> body (b.getX() + rr * 0.7f, b.getCentreY() - sz * 0.1f, sz * 0.8f, sz * 0.55f);
-                    juce::Path shackle;
-                    shackle.addCentredArc (body.getCentreX(), body.getY(), sz * 0.24f, sz * 0.3f, 0.0f,
-                                           -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
-                    g.setColour (juce::Colour (0xff1b1530).withAlpha (0.9f * ap));
-                    g.strokePath (shackle, juce::PathStrokeType (1.1f));
-                    g.fillRoundedRectangle (body, 1.0f);
-                }
-                if (dragged)
-                {
-                    g.setColour (violet);
-                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                    g.drawText (noteName (choirDragPitch) + "  " + voiceName (v),
-                                juce::Rectangle<float> (b.getRight() + 6.0f, b.getCentreY() - 9.0f, 140.0f, 18.0f),
-                                juce::Justification::centredLeft);
-                }
-            }
-        }
-    }
+    // Voix du chœur : sous la voix en éditeur, au-dessus en mode chœur (on travaille dessus)
+    if (rollMode != 1) drawGhosts (g, area);
 
+    // ---- Voix principale (notes + courbe), atténuée hors du mode éditeur ---
+    const bool dimLead = leadAmt < 0.995f;
+    if (dimLead) g.beginTransparencyLayer (juce::jmax (0.0f, leadAmt));
     // ---- Notes ------------------------------------------------------------
     for (int i = 0; i < (int) notes.size(); ++i)
     {
@@ -774,6 +844,10 @@ void PianoRoll::paint (juce::Graphics& g)
         g.setColour (bg.withAlpha (sg));
         g.drawText (label, chip, juce::Justification::centred, false);
     }
+
+    if (dimLead) g.endTransparencyLayer();
+    if (rollMode == 1) drawGhosts (g, area);
+    drawMidi (g, area);
 
     // ---- Zone sélectionnée : l'extérieur est assombri ----------------------
     if (session.hasRange())

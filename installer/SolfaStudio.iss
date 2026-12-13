@@ -2,7 +2,7 @@
 ; Installe le logiciel autonome et le plugin VST3 aux emplacements standard.
 
 #define AppName "Solfa Studio"
-#define AppVersion "0.6.0"
+#define AppVersion "0.7.0"
 #ifndef SourceDir
   #define SourceDir "..\build\SolfaStudio_artefacts\Release"
 #endif
