@@ -536,7 +536,8 @@ int main()
             check (lockTotal >= 6 && lockOk == lockTotal, "verrous respectés sur toutes les phrases (" + std::to_string (lockOk) + "/" + std::to_string (lockTotal) + ")");
 
             // Style classique et doublure d'octave : seule la note verrouillée change
-            const auto& ex = examples()[0];
+            const auto all = examples();   // copie gardée en vie (pas de référence vers un temporaire)
+            const auto& ex = all[0];
             const size_t n = ex.notes.size();
             std::vector<std::vector<int>> locks (4, std::vector<int> (n, -1));
             locks[0][2] = 69; locks[3][4] = 79;
