@@ -124,6 +124,23 @@ private:
     std::vector<ChoirLock> oldL, newL;
 };
 
+// Notes MIDI retouchées à la main — annulable
+class Session::MidiAction : public juce::UndoableAction
+{
+public:
+    MidiAction (Session& s, std::vector<MidiNote> before, bool wasEdited, std::vector<MidiNote> after, bool isEdited)
+        : session (s), oldN (std::move (before)), newN (std::move (after)), oldE (wasEdited), newE (isEdited) {}
+
+    bool perform() override { session.setMidiNow (newN, newE); return true; }
+    bool undo() override { session.setMidiNow (oldN, oldE); return true; }
+    int getSizeInUnits() override { return (int) ((oldN.size() + newN.size()) * sizeof (MidiNote)) + 16; }
+
+private:
+    Session& session;
+    std::vector<MidiNote> oldN, newN;
+    bool oldE, newE;
+};
+
 //==============================================================================
 Session::Session() : juce::Thread ("Solfa worker")
 {
@@ -162,6 +179,7 @@ void Session::setProcessingSampleRate (double sr)
                 for (auto& n : notes) pendingLayout.push_back ({ (double) n.start / oldSr, (double) n.end / oldSr });
             }
             if (state.load() == State::ready) pendingChoirLocks = choirLocks; // en secondes : indépendant de la fréquence
+            if (state.load() == State::ready && midiEdited.load()) { pendingMidi = midiNotes; pendingMidiEdited = true; }
         }
         juce::String err;
         loadFile (f, err, true);
@@ -371,6 +389,8 @@ void Session::loadFromReader (std::unique_ptr<juce::AudioFormatReader> reader, c
             pendingEdits.clear();
             pendingLayout.clear();
             pendingChoirLocks.clear();
+            pendingMidi.clear();
+            pendingMidiEdited = false;
         }
         pendingReader = std::move (reader);
         pendingReaderName = name;
@@ -492,9 +512,16 @@ void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, con
                 }
         }
         pendingEdits.clear();
-        const auto k = detectKey (newNotes);
+        const auto ranked = rankKeys (newNotes);
+        const Key k = ranked.empty() ? Key() : ranked.front();
         detectedTonic = k.tonic;
         detectedMinor = k.minor;
+        detectedConfidence = ranked.empty() ? 1.0f : k.confidence;
+        for (size_t a = 0; a < 2; ++a)
+        {
+            altTonic[a] = a + 1 < ranked.size() ? ranked[a + 1].tonic : -1;
+            altMinor[a] = a + 1 < ranked.size() && ranked[a + 1].minor;
+        }
         if (keyAuto.load()) { keyTonic = k.tonic; keyMinor = k.minor; }
         // Zone chantée (+1 s de marge) : sans sélection, la lecture de Solfa reste dedans
         // au lieu de traverser le silence d'une piste capturée ou d'un long objet
@@ -515,6 +542,12 @@ void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, con
         choirLocks = std::move (pendingChoirLocks);
         pendingChoirLocks.clear();
         ++choirLocksVersion;
+        // Notes MIDI retouchées : celles du projet rechargé, sinon calculées depuis la voix
+        midiNotes = std::move (pendingMidi);
+        pendingMidi.clear();
+        midiEdited = pendingMidiEdited.load() && ! midiNotes.empty();
+        pendingMidiEdited = false;
+        ++midiVersion;
         ++analysisId;
         hop = as.hopSamples;
         currentFile = f;
@@ -706,6 +739,82 @@ bool Session::setChoirLock (int voice, int noteIndex, int pitch)
                                          : juce::String::fromUTF8 ("Libérer une note du chœur"));
     undo.perform (new ChoirLockAction (*this, std::move (before), std::move (after)));
     return true;
+}
+
+std::vector<Session::MidiNote> Session::midiFromNotes (const std::vector<Note>& notes, double sampleRate, bool edited)
+{
+    std::vector<MidiNote> out;
+    const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+    out.reserve (notes.size());
+    for (const auto& n : notes)
+    {
+        MidiNote m;
+        m.start = (double) n.start / sr;
+        m.end = (double) n.end / sr;
+        m.pitch = juce::jlimit (0, 127, (int) std::lround (edited ? n.editedPitch() : n.pitchCenter));
+        m.velocity = juce::jlimit (30, 120, juce::roundToInt (40.0f + 80.0f * std::sqrt (std::min (1.0f, std::max (0.0f, n.level) * 4.0f))));
+        out.push_back (m);
+    }
+    return out;
+}
+
+bool Session::sanitizeMidi (std::vector<MidiNote>& v)
+{
+    if (v.size() > kMaxMidiNotes) return false;
+    for (auto& m : v)
+    {
+        if (! std::isfinite (m.start) || ! std::isfinite (m.end)) return false;
+        m.start = juce::jlimit (0.0, kMaxSeconds, m.start);
+        m.end = juce::jlimit (0.0, kMaxSeconds, m.end);
+        if (m.end - m.start < 0.01) return false;
+        if (m.pitch < 0 || m.pitch > 127) return false;
+        m.velocity = juce::jlimit (1, 127, m.velocity);
+    }
+    std::stable_sort (v.begin(), v.end(), [] (const MidiNote& a, const MidiNote& b) { return a.start < b.start; });
+    return true;
+}
+
+std::vector<Session::MidiNote> Session::getMidiNotes() const
+{
+    std::lock_guard<std::mutex> l (dataMutex);
+    if (midiEdited.load()) return midiNotes;
+    return midiFromNotes (notes, sampleRate.load(), listenEdited.load());
+}
+
+void Session::setMidiNow (std::vector<MidiNote> v, bool edited)
+{
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        midiNotes = std::move (v);
+        midiEdited = edited;
+    }
+    ++midiVersion;
+}
+
+bool Session::setMidiNotes (std::vector<MidiNote> v, const juce::String& actionName)
+{
+    if (! sanitizeMidi (v)) return false;
+    const bool wasEdited = midiEdited.load();
+    std::vector<MidiNote> oldList;
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        oldList = midiNotes;
+    }
+    undo.beginNewTransaction (actionName);
+    undo.perform (new MidiAction (*this, wasEdited ? std::move (oldList) : std::vector<MidiNote>(), wasEdited, std::move (v), true));
+    return true;
+}
+
+void Session::resetMidiNotes()
+{
+    if (! midiEdited.load()) return;
+    std::vector<MidiNote> oldList;
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        oldList = midiNotes;
+    }
+    undo.beginNewTransaction (juce::String::fromUTF8 ("Recalculer le MIDI depuis la voix"));
+    undo.perform (new MidiAction (*this, std::move (oldList), true, {}, false));
 }
 
 int Session::clearChoirLocks (int voice)
@@ -1351,24 +1460,24 @@ juce::File Session::exportsFolder()
 
 bool Session::exportMidi (const juce::File& dest, juce::String& err, bool selectionOnly)
 {
-    const auto snapshot = getNotes();
-    if (snapshot.empty()) { err = juce::String::fromUTF8 ("Aucune note à exporter."); return false; }
+    const auto midi = getMidiNotes();
+    if (midi.empty()) { err = juce::String::fromUTF8 ("Aucune note à exporter."); return false; }
     const double sr = sampleRate.load();
     const double bpm = juce::jlimit (20.0, 400.0, hostBpm.load());
     constexpr int ppq = 960;
     const double ticksPerSecond = ppq * bpm / 60.0;
     const bool ranged = selectionOnly && hasRange();
+    const double r0 = (double) rangeStart.load() / sr, r1 = (double) rangeEnd.load() / sr;
 
     juce::MidiMessageSequence seq;
     seq.addEvent (juce::MidiMessage::tempoMetaEvent (juce::roundToInt (60000000.0 / bpm)), 0.0);
     seq.addEvent (juce::MidiMessage::textMetaEvent (3, "Solfa Studio"), 0.0);
-    for (const auto& n : snapshot)
+    for (const auto& n : midi)
     {
-        if (ranged && (n.end <= rangeStart.load() || n.start >= rangeEnd.load())) continue;
-        const int key = juce::jlimit (0, 127, (int) std::lround (n.editedPitch()));
-        const int vel = juce::jlimit (30, 120, juce::roundToInt (40.0f + 80.0f * std::sqrt (std::min (1.0f, n.level * 4.0f))));
-        const double t0 = (double) n.start / sr * ticksPerSecond, t1 = (double) n.end / sr * ticksPerSecond;
-        seq.addEvent (juce::MidiMessage::noteOn (1, key, (juce::uint8) vel), t0);
+        if (ranged && (n.end <= r0 || n.start >= r1)) continue;
+        const int key = juce::jlimit (0, 127, n.pitch);
+        const double t0 = n.start * ticksPerSecond, t1 = n.end * ticksPerSecond;
+        seq.addEvent (juce::MidiMessage::noteOn (1, key, (juce::uint8) juce::jlimit (1, 127, n.velocity)), t0);
         seq.addEvent (juce::MidiMessage::noteOff (1, key), std::max (t0 + 1.0, t1 - 1.0));
     }
     seq.updateMatchedPairs();
@@ -1416,6 +1525,20 @@ juce::ValueTree Session::toState() const
         }
         t.appendChild (lay, nullptr);
     }
+    if (midiEdited.load())
+    {
+        juce::ValueTree mt ("MIDI");
+        for (const auto& m : midiNotes)
+        {
+            juce::ValueTree nn ("N");
+            nn.setProperty ("s", m.start, nullptr);
+            nn.setProperty ("e", m.end, nullptr);
+            nn.setProperty ("p", m.pitch, nullptr);
+            nn.setProperty ("v", m.velocity, nullptr);
+            mt.appendChild (nn, nullptr);
+        }
+        t.appendChild (mt, nullptr);
+    }
     for (const auto& k : choirLocks)
     {
         juce::ValueTree c ("CHOIRLOCK");
@@ -1458,6 +1581,25 @@ void Session::restoreState (const juce::ValueTree& t)
             { pendingLayout.clear(); break; }
             pendingLayout.push_back ({ s0, s1 });
             last = s1;
+        }
+        // Notes MIDI retouchées : tout ou rien (une liste abîmée est ignorée)
+        pendingMidi.clear();
+        pendingMidiEdited = false;
+        if (const auto mt = t.getChildWithName ("MIDI"); mt.isValid())
+        {
+            std::vector<MidiNote> v;
+            bool okList = mt.getNumChildren() <= (int) kMaxMidiNotes;
+            for (const auto& nn : mt)
+            {
+                if (! okList) break;
+                if (! nn.hasType ("N")) { okList = false; break; }
+                const double s0 = (double) nn.getProperty ("s", -1.0), s1 = (double) nn.getProperty ("e", -1.0);
+                const double pd = (double) nn.getProperty ("p", -1.0), vd = (double) nn.getProperty ("v", 96.0);
+                if (! std::isfinite (s0) || ! std::isfinite (s1) || ! std::isfinite (pd) || ! std::isfinite (vd) || s0 < 0.0 || s1 > kMaxSeconds
+                    || pd < 0.0 || pd > 127.0 || pd != std::floor (pd)) { okList = false; break; }
+                v.push_back ({ s0, s1, (int) pd, (int) juce::jlimit (1.0, 127.0, vd) });
+            }
+            if (okList && ! v.empty() && sanitizeMidi (v)) { pendingMidi = std::move (v); pendingMidiEdited = true; }
         }
         pendingChoirLocks.clear();
         for (const auto& c : t)

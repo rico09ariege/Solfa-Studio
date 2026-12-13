@@ -10,7 +10,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.7
+## Ce que fait la version 0.8
 
 - **Quatre modes de travail** (nouveau en 0.7), en haut de la fenêtre ou avec les touches **1 à 4** :
   - **Éditeur** (orange) : justesse et expression de la voix ;
@@ -19,6 +19,12 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
   - **Réglages** : tonalité, export, dossier de Solfa, gestes et raccourcis.
 
   Chaque mode a sa couleur (pastille, boutons, curseurs, barre d'état) et sa carte « Envoyer vers le DAW ». Le mode choisi est enregistré avec le projet.
+- **Nouveau en 0.8** :
+  - **Tonalité plus fiable** : les notes longues et la note de fin comptent davantage, une gamme qui laisse de côté des notes tenues est écartée. Quand Solfa hésite, il l'écrit (« incertaine ») et propose les deux autres tonalités probables tout en haut du menu ;
+  - **Une couleur par voix du chœur** (tierce ↑ violet, quinte ↑ rose, tierce ↓ menthe, octave ↑ or), la même dans le panneau et sur le piano-roll ;
+  - **Outils MIDI** : *Déplacer* (V : hauteur et temps, bord droit pour allonger, Maj + clic pour plusieurs notes), *Couper* (C), *Effacer* (E, ou Suppr), *Créer* (D : glisser dans le vide). Tout s'annule, est sauvegardé avec le projet et part dans la carte « Notes MIDI ». *Recalculer depuis la voix* oublie les retouches ;
+  - **Raccourcis modifiables** (Réglages → Raccourcis clavier), enregistrés pour toi dans tous tes projets ; sur clavier AZERTY, les touches 1 à 4 marchent avec ou sans Maj ;
+  - **Plein écran** (bouton en haut à droite ou F11, Échap pour sortir) : vrai plein écran dans le logiciel autonome ; dans un DAW, Solfa s'agrandit à la taille de l'écran.
 - Ouverture d'un fichier **WAV, AIFF, FLAC, OGG ou MP3** (bouton ou glisser-déposer)
 - **Analyse automatique** des notes (voix ou instrument monophonique)
 - **Piano-roll** avec noms de notes en français (Do3 = do du milieu du piano), courbe de la voix et vibrato visibles

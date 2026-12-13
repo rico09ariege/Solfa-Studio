@@ -24,6 +24,8 @@ struct ModeInfo
 /** Description et couleur de chaque mode (validées sur la maquette). */
 const ModeInfo& modeInfo (int mode);
 juce::Colour modeColour (int mode);
+/** Couleur de chaque voix du chœur : tierce ↑ violet, quinte ↑ rose, tierce ↓ menthe, octave ↑ or. */
+juce::Colour voiceColour (int voice);
 
 class ModeBar : public juce::Component, public juce::SettableTooltipClient
 {

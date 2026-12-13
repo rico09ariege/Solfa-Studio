@@ -96,6 +96,28 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
                 g.strokePath (q, stroke);
             }
             break;
+        case Icon::fullscreen:
+        case Icon::exitFullscreen:
+        {
+            // deux flèches en diagonale : vers les coins (agrandir) ou vers le centre (réduire)
+            const bool out = icon == Icon::fullscreen;
+            for (int k = 0; k < 2; ++k)
+            {
+                const float d = k == 0 ? -1.0f : 1.0f;
+                const juce::Point<float> tip = out ? juce::Point<float> (c.x + d * s * 1.25f, c.y + d * s * 1.25f)
+                                                   : juce::Point<float> (c.x + d * s * 0.25f, c.y + d * s * 0.25f);
+                const juce::Point<float> tail = out ? juce::Point<float> (c.x + d * s * 0.25f, c.y + d * s * 0.25f)
+                                                    : juce::Point<float> (c.x + d * s * 1.25f, c.y + d * s * 1.25f);
+                g.drawLine ({ tail, tip }, 1.8f);
+                const float a = -d * (out ? 1.0f : -1.0f) * s * 0.75f;
+                juce::Path h;
+                h.startNewSubPath (tip.x + a, tip.y);
+                h.lineTo (tip);
+                h.lineTo (tip.x, tip.y + a);
+                g.strokePath (h, stroke);
+            }
+            break;
+        }
     }
 }
 
@@ -361,6 +383,166 @@ void EmptyState::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+// Raccourcis modifiables : une ligne par action, clic sur la touche puis appui sur la nouvelle touche
+class ShortcutPanel::Rows : public juce::Component
+{
+public:
+    explicit Rows (ShortcutPanel& p) : owner (p)
+    {
+        for (int i = 0; i < Shortcuts::numActions; ++i)
+        {
+            auto* b = keyBtns.add (new juce::TextButton());
+            b->setWantsKeyboardFocus (false);
+            b->onClick = [this, i] { owner.capturing = owner.capturing == i ? -1 : i; owner.message = {}; owner.refresh(); owner.grabKeyboardFocus(); };
+            addAndMakeVisible (b);
+            auto* c = clearBtns.add (new juce::TextButton (juce::String::fromUTF8 ("×")));
+            c->setWantsKeyboardFocus (false);
+            c->setTooltip (juce::String::fromUTF8 ("Retirer ce raccourci"));
+            c->onClick = [this, i] { owner.shortcuts.clear ((Action) i); owner.capturing = -1; owner.refresh(); };
+            addAndMakeVisible (c);
+        }
+        setSize (100, Shortcuts::numActions * rowH);
+    }
+    void resized() override
+    {
+        for (int i = 0; i < keyBtns.size(); ++i)
+        {
+            auto r = juce::Rectangle<int> (0, i * rowH, getWidth(), rowH).reduced (0, 3);
+            clearBtns[i]->setBounds (r.removeFromRight (30));
+            r.removeFromRight (6);
+            keyBtns[i]->setBounds (r.removeFromRight (170));
+        }
+    }
+    void paint (juce::Graphics& g) override
+    {
+        juce::String lastGroup;
+        for (int i = 0; i < Shortcuts::numActions; ++i)
+        {
+            const auto& inf = Shortcuts::info ((Action) i);
+            auto r = juce::Rectangle<int> (0, i * rowH, getWidth() - 212, rowH);
+            if (i % 2 == 0) { g.setColour (panel2.withAlpha (0.45f)); g.fillRoundedRectangle (juce::Rectangle<int> (0, i * rowH, getWidth(), rowH).toFloat(), 6.0f); }
+            g.setColour (muted);
+            g.setFont (sans (11.0f));
+            const auto grp = juce::String::fromUTF8 (inf.group);
+            g.drawText (grp != lastGroup ? grp.toUpperCase() : juce::String(), r.removeFromLeft (110).withTrimmedLeft (10), juce::Justification::centredLeft);
+            lastGroup = grp;
+            g.setColour (text);
+            g.setFont (sans (13.5f));
+            g.drawText (juce::String::fromUTF8 (inf.label), r, juce::Justification::centredLeft, true);
+        }
+    }
+    void refresh()
+    {
+        for (int i = 0; i < keyBtns.size(); ++i)
+        {
+            const bool cap = owner.capturing == i;
+            keyBtns[i]->setButtonText (cap ? juce::String::fromUTF8 ("Appuie sur une touche…") : Shortcuts::describe (owner.shortcuts.get ((Action) i)));
+            keyBtns[i]->setToggleState (cap, juce::dontSendNotification);
+            clearBtns[i]->setEnabled (owner.shortcuts.get ((Action) i).isValid());
+        }
+    }
+    static constexpr int rowH = 36;
+private:
+    ShortcutPanel& owner;
+    juce::OwnedArray<juce::TextButton> keyBtns, clearBtns;
+};
+
+ShortcutPanel::ShortcutPanel (Shortcuts& s) : shortcuts (s)
+{
+    setWantsKeyboardFocus (true);
+    rows = std::make_unique<Rows> (*this);
+    view.setViewedComponent (rows.get(), false);
+    view.setScrollBarsShown (true, false);
+    addAndMakeVisible (view);
+    for (auto* b : { &resetBtn, &closeBtn })
+    {
+        addAndMakeVisible (b);
+        b->setWantsKeyboardFocus (false);
+    }
+    closeBtn.setColour (juce::TextButton::buttonColourId, text);
+    closeBtn.setColour (juce::TextButton::textColourOffId, bg);
+    resetBtn.onClick = [this] { shortcuts.resetAll(); capturing = -1; message = juce::String::fromUTF8 ("Raccourcis remis comme à l'origine."); refresh(); };
+    closeBtn.onClick = [this] { if (onClose) onClose(); };
+    refresh();
+}
+
+void ShortcutPanel::refresh()
+{
+    rows->refresh();
+    repaint();
+}
+
+void ShortcutPanel::resized()
+{
+    const int w = juce::jmin (620, getWidth() - 40), h = juce::jmin (640, getHeight() - 40);
+    panel = getLocalBounds().withSizeKeepingCentre (w, h);
+    auto r = panel.reduced (24, 20);
+    r.removeFromTop (70);
+    auto bottom = r.removeFromBottom (40);
+    closeBtn.setBounds (bottom.removeFromRight (120));
+    bottom.removeFromRight (10);
+    resetBtn.setBounds (bottom.removeFromRight (170));
+    r.removeFromBottom (30);
+    view.setBounds (r);
+    rows->setSize (r.getWidth() - view.getScrollBarThickness() - 4, Shortcuts::numActions * Rows::rowH);
+}
+
+void ShortcutPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colours::black.withAlpha (0.55f));
+    juce::Path p;
+    p.addRoundedRectangle (panel.toFloat(), 18.0f);
+    juce::DropShadow (juce::Colours::black.withAlpha (0.6f), 30, { 0, 10 }).drawForPath (g, p);
+    g.setColour (solfa::theme::panel);
+    g.fillPath (p);
+    g.setColour (line);
+    g.strokePath (p, juce::PathStrokeType (1.0f));
+    auto r = panel.reduced (24, 20);
+    g.setColour (text);
+    g.setFont (sans (22.0f, true));
+    g.drawText (juce::String::fromUTF8 ("Raccourcis clavier"), r.removeFromTop (30), juce::Justification::centredLeft);
+    g.setColour (muted);
+    g.setFont (sans (13.0f));
+    g.drawFittedText (juce::String::fromUTF8 ("Clique sur une touche puis appuie sur la nouvelle. Échap : annuler. "
+                                              "Enregistrés pour toi, dans tous tes projets."),
+                      r.removeFromTop (36), juce::Justification::topLeft, 2, 0.9f);
+    auto msg = panel.reduced (24, 20).removeFromBottom (40 + 30).removeFromTop (26);
+    g.setColour (message.isEmpty() ? muted : ok);
+    g.setFont (sans (12.5f));
+    g.drawText (message.isEmpty() ? juce::String::fromUTF8 ("Réservées : flèches, Suppr, Retour arrière, Début, Échap, Tab, Entrée.") : message,
+                msg, juce::Justification::centredLeft);
+}
+
+bool ShortcutPanel::keyPressed (const juce::KeyPress& k)
+{
+    if (capturing < 0)
+    {
+        if (k == juce::KeyPress::escapeKey) { if (onClose) onClose(); }
+        return true; // la fenêtre garde le clavier tant qu'elle est ouverte
+    }
+    if (k == juce::KeyPress::escapeKey) { capturing = -1; message = {}; refresh(); return true; }
+    if (Shortcuts::isReserved (k))
+    {
+        message = juce::String::fromUTF8 ("Cette touche est réservée, choisis-en une autre.");
+        refresh();
+        return true;
+    }
+    const auto lost = shortcuts.set ((Action) capturing, k);
+    message = lost != Action::count
+                ? juce::String::fromUTF8 ("« ") + juce::String::fromUTF8 (Shortcuts::info (lost).label)
+                  + juce::String::fromUTF8 (" » n'a plus de raccourci (la touche lui a été reprise).")
+                : juce::String::fromUTF8 ("Enregistré.");
+    capturing = -1;
+    refresh();
+    return true;
+}
+
+void ShortcutPanel::mouseDown (const juce::MouseEvent& e)
+{
+    if (! panel.contains (e.getPosition()) && onClose) onClose(); // clic à côté : on ferme
+}
+
+//==============================================================================
 SettingsPage::SettingsPage (bool isStandalone) : standalone (isStandalone)
 {
     for (auto* b : { &folderBtn, &helpOpenBtn })
@@ -382,7 +564,7 @@ const CardText kCards[6] = {
       "M3 7h6l2 2h10v10H3z" },
     { "Découpage des notes", "Modèle de Markov (principe pYIN / Tony) : vibrato, attaques et fins de mots ne coupent plus les notes. Coupe à la main : touche C.",
       "M4 6h16M4 12h10M4 18h6" },
-    { "Gestes et raccourcis", "Touches 1 à 4 : changer de mode. Espace : lecture. A : avant / après. F : tout afficher.",
+    { "Raccourcis clavier", "Toutes les touches de Solfa sont modifiables. Enregistrés pour toi, dans tous tes projets.",
       "M4 7h16v10H4zM7 10h.01M11 10h.01M15 10h.01M8 14h8" },
     { "Moteur polyphonique", "Accords de guitare grattés : un modèle intégré, calculé sur ton ordinateur, sans internet.",
       "M5 4h4v16H5zM10 4h4v16h-4zM15 4h4v16h-4z" },
@@ -470,7 +652,11 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         dir.createDirectory();
         dir.revealToUser();
     };
-    settings.helpOpenBtn.onClick = [this] { showHelp(); };
+    settings.helpOpenBtn.onClick = [this] { showShortcuts(); };
+    roll.onMidiChanged = [this] { refreshMidiTools(); };
+    addAndMakeVisible (fullBtn);
+    fullBtn.setWantsKeyboardFocus (false);
+    fullBtn.onClick = [this] { toggleFullscreen(); };
 
     for (auto* b : { (juce::Button*) &openBtn, (juce::Button*) &playBtn, (juce::Button*) &stopBtn, (juce::Button*) &loopBtn,
                      (juce::Button*) &undoBtn, (juce::Button*) &redoBtn, (juce::Button*) &fitBtn, (juce::Button*) &helpBtn })
@@ -568,7 +754,8 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     {
         addChildComponent (choirChip[k]);
         choirChip[k].setWantsKeyboardFocus (false);
-        choirChip[k].setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc4a1ff));
+        choirChip[k].setColour (juce::TextButton::buttonOnColourId, voiceColour (k));
+        choirChip[k].setColour (juce::TextButton::textColourOnId, bg);
         choirChip[k].onClick = [this, k]
         {
             session.setChoirMask (session.getChoirMask() ^ (1 << k));
@@ -585,6 +772,8 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
             sl->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
             addChildComponent (sl);
         }
+        voiceVol[k].setColour (juce::Slider::trackColourId, voiceColour (k));
+        voicePanS[k].setColour (juce::Slider::trackColourId, voiceColour (k));
         voiceVol[k].setRange (0.0, 200.0, 1.0);
         voiceVol[k].setValue (session.voiceGain[(size_t) k].load() * 100.0, juce::dontSendNotification);
         voiceVol[k].setDoubleClickReturnValue (true, 100.0);
@@ -629,6 +818,27 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         const int n = session.clearChoirLocks (-1);
         if (n > 0) { toast = juce::String (n) + juce::String::fromUTF8 (n > 1 ? " notes du chœur libérées" : " note du chœur libérée"); toastTime = 3.5f; }
     };
+    // Outils MIDI : déplacer, couper, effacer, créer
+    static const char* toolTips[4] = {
+        "Déplacer : glisse une note (hauteur et temps), son bord droit pour l'allonger. Maj + clic : plusieurs notes",
+        "Couper : clique dans une note à l'endroit où la couper",
+        "Effacer : clique sur une note, ou glisse sur plusieurs",
+        "Créer : glisse dans le vide pour dessiner une note" };
+    for (int k = 0; k < 4; ++k)
+    {
+        addChildComponent (midiToolBtn[k]);
+        midiToolBtn[k].setWantsKeyboardFocus (false);
+        midiToolBtn[k].setRadioGroupId (703);
+        midiToolBtn[k].setColour (juce::TextButton::buttonOnColourId, modeColour (modeMidi));
+        midiToolBtn[k].setColour (juce::TextButton::textColourOnId, bg);
+        midiToolBtn[k].setTooltip (juce::String::fromUTF8 (toolTips[k]));
+        midiToolBtn[k].onClick = [this, k] { roll.setMidiTool ((PianoRoll::MidiTool) k); };
+    }
+    addChildComponent (midiResetBtn);
+    midiResetBtn.setWantsKeyboardFocus (false);
+    midiResetBtn.setTooltip (juce::String::fromUTF8 ("Oublie les retouches MIDI : une note par note chantée, comme au départ (Ctrl+Z pour annuler)"));
+    midiResetBtn.onClick = [this] { session.resetMidiNotes(); };
+    refreshMidiTools();
     // Sources audio → MIDI : la voix aujourd'hui, guitare et basse au prochain chantier
     for (int k = 0; k < 3; ++k)
     {
@@ -666,6 +876,12 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         const int id = keyBox.getSelectedId();
         if (id == 1) { session.keyAuto = true; session.keyTonic = session.detectedTonic.load(); session.keyMinor = session.detectedMinor.load(); }
         else if (id == 2) { session.keyAuto = false; session.keyTonic = -1; }
+        else if (id == 3 || id == 4)
+        {
+            const int t = session.altTonic[(size_t) (id - 3)].load();
+            if (t >= 0) { session.keyAuto = false; session.keyTonic = t; session.keyMinor = session.altMinor[(size_t) (id - 3)].load(); }
+            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SolfaEditor> (this)] { if (sp != nullptr) sp->refreshKeyBox(); });
+        }
         else if (id >= 10) { session.keyAuto = false; session.keyTonic = (id - 10) / 2; session.keyMinor = ((id - 10) % 2) == 1; }
         roll.repaint();
         if (session.getChoirMask() != 0) session.requestRender();
@@ -730,6 +946,7 @@ void SolfaEditor::resized()
     if (openBtn.isVisible()) { openBtn.setBounds (mid.removeFromLeft (40)); mid.removeFromLeft (8); }
     if (captureBtn.isVisible()) { captureBtn.setBounds (mid.removeFromLeft (40)); mid.removeFromLeft (8); }
     auto right = mid;
+    fullBtn.setBounds (right.removeFromRight (40)); right.removeFromRight (10);
     loopBtn.setBounds (right.removeFromRight (42)); right.removeFromRight (6);
     stopBtn.setBounds (right.removeFromRight (42)); right.removeFromRight (6);
     playBtn.setBounds (right.removeFromRight (42)); right.removeFromRight (16);
@@ -827,7 +1044,20 @@ void SolfaEditor::resized()
         midiSrcBtn[0].setBounds (st.removeFromLeft (sw));
         midiSrcBtn[1].setBounds (st.removeFromLeft (sw));
         midiSrcBtn[2].setBounds (st);
+        ins.removeFromTop (14 + 56 + 30);       // nombre de notes + titre « Outils » (dessinés)
+        for (int row = 0; row < 2; ++row)
+        {
+            auto rr = ins.removeFromTop (34);
+            const int w = (rr.getWidth() - 6) / 2;
+            midiToolBtn[row * 2].setBounds (rr.removeFromLeft (w));
+            rr.removeFromLeft (6);
+            midiToolBtn[row * 2 + 1].setBounds (rr);
+            ins.removeFromTop (6);
+        }
+        ins.removeFromTop (6);
+        midiResetBtn.setBounds (ins.removeFromTop (32));
     }
+    if (shortcutPanel != nullptr) shortcutPanel->setBounds (getLocalBounds());
 }
 
 void SolfaEditor::paint (juce::Graphics& g)
@@ -944,7 +1174,8 @@ void SolfaEditor::paint (juce::Graphics& g)
         }
         else
         {
-            label (keyBox, juce::String::fromUTF8 ("Tonalité"), {});
+            label (keyBox, juce::String::fromUTF8 ("Tonalité"),
+                   session.isKeyUncertain() && session.keyAuto.load() ? juce::String::fromUTF8 ("incertaine : vérifie") : juce::String());
             label (amount, "Force de correction", juce::String ((int) amount.getValue()) + " %");
             label (drift, juce::String::fromUTF8 ("Garder la dérive naturelle"), juce::String ((int) drift.getValue()) + " %");
         }
@@ -964,8 +1195,10 @@ void SolfaEditor::paint (juce::Graphics& g)
                                  : (session.getChoirMask() == 0 ? juce::String::fromUTF8 ("choisis une voix") : juce::String::fromUTF8 ("prêt"));
         g.setColour (muted);
         g.setFont (sans (12.0f));
-        g.drawFittedText (juce::String::fromUTF8 ("Gamme : ") + juce::String::fromUTF8 (keyName (currentKey()).c_str()) + juce::String::fromUTF8 (" · chœur ") + state
-                              + juce::String::fromUTF8 ("\nGlisse une note violette pour l'essayer ailleurs.\nDouble-clic : la libérer."),
+        g.drawFittedText (juce::String::fromUTF8 ("Gamme : ") + juce::String::fromUTF8 (keyName (currentKey()).c_str())
+                              + (session.isKeyUncertain() && session.keyAuto.load() ? juce::String::fromUTF8 (" (incertaine)") : juce::String())
+                              + juce::String::fromUTF8 (" · chœur ") + state
+                              + juce::String::fromUTF8 ("\nGlisse une note de couleur pour l'essayer ailleurs.\nDouble-clic : la libérer."),
                           inf.toNearestInt(), juce::Justification::topLeft, 3, 0.9f);
     }
     else if (mode == modeMidi)
@@ -983,14 +1216,18 @@ void SolfaEditor::paint (juce::Graphics& g)
         g.drawText ("Notes MIDI", bi.removeFromTop (16.0f), juce::Justification::centredLeft);
         g.setColour (text);
         g.setFont (mono (18.0f));
-        g.drawText (juce::String ((int) session.getNotes().size()), bi, juce::Justification::centredLeft);
+        g.drawText (juce::String ((int) session.getMidiNotes().size()), bi, juce::Justification::centredLeft);
         g.setColour (muted);
-        g.setFont (sans (12.5f));
-        g.drawFittedText (juce::String::fromUTF8 ("Une note MIDI par note chantée, à la hauteur corrigée. "
-                                                  "Glisse la carte sur une piste d'instrument.\n\n"
-                                                  "En préparation : alléger le MIDI (durée minimale, fusion, seuil) "
-                                                  "et les sources guitare et basse."),
-                          box.withY (box.getBottom() + 14.0f).withHeight (110.0f).toNearestInt(), juce::Justification::topLeft, 7, 0.9f);
+        g.setFont (sans (12.0f));
+        g.drawText (session.isMidiEdited() ? juce::String::fromUTF8 ("retouché à la main") : juce::String::fromUTF8 ("calculé depuis la voix"),
+                    box.reduced (12.0f, 8.0f).withTrimmedTop (16.0f), juce::Justification::centredRight);
+        g.setFont (sans (11.0f, true));
+        g.drawText ("OUTILS", juce::Rectangle<float> (box.getX(), (float) midiToolBtn[0].getY() - 20.0f, box.getWidth(), 14.0f), juce::Justification::centredLeft);
+        g.setFont (sans (12.0f));
+        g.drawFittedText (juce::String::fromUTF8 ("Suppr : effacer les notes choisies · clic droit : couper ou effacer · Ctrl+Z : annuler.\n"
+                                                  "En préparation : alléger le MIDI et les sources guitare et basse."),
+                          juce::Rectangle<float> (box.getX(), (float) midiResetBtn.getBottom() + 12.0f, box.getWidth(), 70.0f).toNearestInt(),
+                          juce::Justification::topLeft, 5, 0.9f);
     }
     else
     {
@@ -1107,8 +1344,13 @@ void SolfaEditor::timerCallback()
         repaint (footerArea);
     }
 
-    for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn, &helpBtn })
+    for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn, &helpBtn, &fullBtn })
         b->tick (dt);
+    if (mode == modeMidi) midiResetBtn.setEnabled (session.isMidiEdited());
+    {
+        const bool full = isFullscreen(); // l'état peut changer hors de Solfa (touche du système)
+        fullBtn.setIcon (full ? IconButton::Icon::exitFullscreen : IconButton::Icon::fullscreen);
+    }
     captureBtn.setToggleState (capturing, juce::dontSendNotification);
     for (auto* c : { &audioCard, &midiCard }) { c->setEnabled (ready); c->tick (dt); }
     choirCard.setEnabled (ready && session.getChoirMask() != 0 && ! session.isChoirBusy());
@@ -1126,6 +1368,18 @@ void SolfaEditor::timerCallback()
     roll.tick (dt);
     const auto status = session.getStatusText();
     if (status != lastStatus) { lastStatus = status; repaint (footerArea); repaint (headerArea); }
+    if (session.getAnalysisId() != lastAnalysis && st == Session::State::ready)
+    {
+        lastAnalysis = session.getAnalysisId();
+        if (session.isKeyUncertain() && session.keyAuto.load())
+        {
+            Key a; a.tonic = session.detectedTonic.load(); a.minor = session.detectedMinor.load();
+            Key b; b.tonic = session.altTonic[0].load(); b.minor = session.altMinor[0].load();
+            toast = juce::String::fromUTF8 ("Tonalité incertaine : ") + juce::String::fromUTF8 (keyName (a).c_str()) + " ou "
+                    + juce::String::fromUTF8 (keyName (b).c_str()) + juce::String::fromUTF8 (" ? Choisis dans Tonalité.");
+            toastTime = 8.0f;
+        }
+    }
     if (session.getNotesVersion() != lastVersion)
     {
         lastVersion = session.getNotesVersion();
@@ -1154,6 +1408,8 @@ void SolfaEditor::timerCallback()
         for (int k = 0; k < 4; ++k) choirChip[k].setToggleState ((session.getChoirMask() >> k) & 1, juce::dontSendNotification);
         const auto devMode = juce::SystemStats::getEnvironmentVariable ("SOLFA_DEV_MODE", "1").getIntValue();
         setMode (devMode, false);
+        if (juce::SystemStats::getEnvironmentVariable ("SOLFA_DEV_SHORTCUTS", {}).isNotEmpty()) showShortcuts();
+        if (juce::SystemStats::getEnvironmentVariable ("SOLFA_DEV_FULL", {}).isNotEmpty()) toggleFullscreen();
         session.rangeStart = (int64_t) (0.75 * session.getSampleRate());
         session.rangeEnd = (int64_t) (3.6 * session.getSampleRate());
     }
@@ -1224,7 +1480,20 @@ void SolfaEditor::refreshKeyBox()
     const int sel = session.keyAuto.load() ? 1 : (session.keyTonic.load() < 0 ? 2 : 10 + session.keyTonic.load() * 2 + (session.keyMinor.load() ? 1 : 0));
     keyBox.clear (juce::dontSendNotification);
     Key det; det.tonic = session.detectedTonic.load(); det.minor = session.detectedMinor.load();
-    keyBox.addItem (juce::String::fromUTF8 ("Auto : ") + juce::String::fromUTF8 (keyName (det).c_str()), 1);
+    const bool unsure = session.isKeyUncertain();
+    keyBox.addItem (juce::String::fromUTF8 ("Auto : ") + juce::String::fromUTF8 (keyName (det).c_str())
+                    + (unsure ? juce::String::fromUTF8 (" (incertaine)") : juce::String()), 1);
+    if (unsure)
+    {
+        // Solfa hésite : les deux autres tonalités les plus probables, tout en haut
+        keyBox.addSectionHeading (juce::String::fromUTF8 ("Aussi possibles"));
+        for (int a = 0; a < 2; ++a)
+        {
+            Key k; k.tonic = session.altTonic[(size_t) a].load(); k.minor = session.altMinor[(size_t) a].load();
+            if (k.tonic >= 0) keyBox.addItem (juce::String::fromUTF8 (keyName (k).c_str()), 3 + a);
+        }
+        keyBox.addSeparator();
+    }
     keyBox.addItem ("Chromatique (toutes les notes)", 2);
     keyBox.addSeparator();
     for (int t = 0; t < 12; ++t)
@@ -1238,26 +1507,27 @@ void SolfaEditor::refreshKeyBox()
 
 void SolfaEditor::showHelp()
 {
+    auto key = [this] (Action a) { return Shortcuts::describe (shortcuts.get (a)); };
     auto lab = std::make_unique<juce::Label>();
     lab->setText (juce::String::fromUTF8 (
         "Glisser une note : la déplacer au demi-ton près\n"
         "Alt + glisser : réglage fin, au cent près\n"
         "Clic sur une note : l'écouter (le son suit le geste)\n"
-        "Double-clic sur une note : la rendre juste (dans la gamme)\n"
-        "C (souris sur la note) ou clic droit : couper la note à cet endroit\n"
-        "Clic droit : recoller avec la note voisine\n"
-        "Chœur : glisser une note violette pour l'essayer ailleurs (verrouillée)\n"
-        "Double-clic sur une note violette : la libérer · clic droit : tout libérer\n"
-        "Flèches haut / bas : ±1 demi-ton · Alt : ±10 cents\n"
-        "Suppr : remettre la note d'origine\n"
-        "Clic sur le clavier : note de piano de référence\n"
-        "Glisser sur la règle : zone de travail · Z : zoom dessus\n"
+        "Double-clic sur une note : la rendre juste (dans la gamme)\n")
+        + key (Action::cutNote) + juce::String::fromUTF8 (" (souris sur la note) ou clic droit : couper la note\n"
+        "Chœur : glisser une note de couleur pour l'essayer ailleurs · double-clic : la libérer\n"
+        "MIDI : outils ") + key (Action::midiMove) + " / " + key (Action::cutNote) + " / " + key (Action::midiErase) + " / " + key (Action::midiDraw)
+        + juce::String::fromUTF8 (" · Suppr : effacer\n"
+        "Flèches haut / bas : ±1 demi-ton · Alt : ±10 cents · Suppr : note d'origine\n"
+        "Modes : ") + key (Action::modeEditor) + " " + key (Action::modeChoir) + " " + key (Action::modeMidi) + " " + key (Action::modeSettings)
+        + juce::String::fromUTF8 (" · plein écran : ") + key (Action::fullscreen) + juce::String::fromUTF8 ("\n"
+        "Lecture : ") + key (Action::play) + juce::String::fromUTF8 (" · avant / après : ") + key (Action::beforeAfter)
+        + juce::String::fromUTF8 (" · tout afficher : ") + key (Action::fitAll) + juce::String::fromUTF8 ("\n"
         "Ctrl + molette : zoom · Alt + molette : hauteur\n"
-        "A : avant / après · Espace : lecture · F : tout afficher\n"
-        "Cartes « Voix corrigée » / « Notes MIDI » : glisse-les dans ton DAW"), juce::dontSendNotification);
+        "Raccourcis modifiables : Réglages → Raccourcis clavier"), juce::dontSendNotification);
     lab->setFont (sans (14.0f));
     lab->setColour (juce::Label::textColourId, text);
-    lab->setSize (490, 326);
+    lab->setSize (560, 300);
     juce::CallOutBox::launchAsynchronously (std::move (lab), helpBtn.getScreenBounds(), nullptr);
 }
 
@@ -1385,6 +1655,8 @@ void SolfaEditor::applyMode()
     releaseAllBtn.setVisible (ch);
     if (ch) refreshStyleButtons();
     for (auto& b : midiSrcBtn) b.setVisible (mi);
+    for (auto& b : midiToolBtn) b.setVisible (mi);
+    midiResetBtn.setVisible (mi);
 
     audioCard.setVisible (ed);
     choirCard.setVisible (ch);
@@ -1415,24 +1687,129 @@ bool SolfaEditor::keyPressed (const juce::KeyPress& k)
 {
     const auto mods = k.getModifiers();
     const bool cmd = mods.isCommandDown() || mods.isCtrlDown();
-    if (k == juce::KeyPress::spaceKey)                         { togglePlay(); return true; }
-    if (! cmd && ! mods.isAltDown() && k.getKeyCode() >= '1' && k.getKeyCode() <= '4') { setMode (k.getKeyCode() - '1'); return true; }
+    // Touches fixes (non modifiables)
     if (cmd && k.getKeyCode() == 'Z' && mods.isShiftDown())   { session.getUndoManager().redo(); return true; }
-    if (cmd && k.getKeyCode() == 'Z')                          { session.getUndoManager().undo(); return true; }
-    if (cmd && k.getKeyCode() == 'Y')                          { session.getUndoManager().redo(); return true; }
-    if (cmd && k.getKeyCode() == 'A')                          { roll.selectAll(); return true; }
-    if (cmd && k.getKeyCode() == 'O')                          { chooseFile(); return true; }
-    if (cmd && k.getKeyCode() == 'E')                          { chooseExport(); return true; }
     if (k == juce::KeyPress::upKey)                            { nudgeSelection (mods.isAltDown() ? 0.1f : 1.0f); return true; }
     if (k == juce::KeyPress::downKey)                          { nudgeSelection (mods.isAltDown() ? -0.1f : -1.0f); return true; }
-    if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { resetSelection(); return true; }
+    if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
+    {
+        if (mode == modeMidi) roll.deleteSelectedMidi(); else resetSelection();
+        return true;
+    }
     if (k == juce::KeyPress::homeKey)                          { session.playhead = session.voiceStart.load(); return true; }
-    if (k == juce::KeyPress::escapeKey)                        { roll.clearSelection(); roll.clearRange(); return true; }
-    if (k.getKeyCode() == 'A' && ! cmd)                        { session.listenEdited = ! session.listenEdited.load(); updateAB(); return true; }
-    if (k.getKeyCode() == 'Z' && ! cmd)                        { roll.zoomToRange(); return true; }
-    if (k.getKeyCode() == 'F' && ! cmd)                        { roll.fitAll(); return true; }
-    if (k.getKeyCode() == 'C' && ! cmd)                        { roll.cutAtMouse(); return true; }
+    if (k == juce::KeyPress::escapeKey)
+    {
+        if (isFullscreen()) toggleFullscreen();
+        roll.clearSelection(); roll.clearRange();
+        return true;
+    }
+    // Raccourcis modifiables (Réglages → Raccourcis clavier)
+    Action a;
+    if (shortcuts.find (k, a)) { perform (a); return true; }
     return false;
+}
+
+void SolfaEditor::perform (Action a)
+{
+    switch (a)
+    {
+        case Action::modeEditor:   setMode (modeEditor); break;
+        case Action::modeChoir:    setMode (modeChoir); break;
+        case Action::modeMidi:     setMode (modeMidi); break;
+        case Action::modeSettings: setMode (modeSettings); break;
+        case Action::play:         togglePlay(); break;
+        case Action::beforeAfter:  session.listenEdited = ! session.listenEdited.load(); updateAB(); break;
+        case Action::fitAll:       roll.fitAll(); break;
+        case Action::zoomRange:    roll.zoomToRange(); break;
+        case Action::cutNote:      if (mode == modeMidi) roll.setMidiTool (PianoRoll::MidiTool::cut); else roll.cutAtMouse(); break;
+        case Action::undo:         session.getUndoManager().undo(); break;
+        case Action::redo:         session.getUndoManager().redo(); break;
+        case Action::selectAll:    roll.selectAll(); break;
+        case Action::openFile:     chooseFile(); break;
+        case Action::exportAudio:  chooseExport(); break;
+        case Action::midiMove:
+        case Action::midiErase:
+        case Action::midiDraw:
+            if (mode != modeMidi) setMode (modeMidi);
+            roll.setMidiTool (a == Action::midiMove ? PianoRoll::MidiTool::move
+                              : a == Action::midiErase ? PianoRoll::MidiTool::erase : PianoRoll::MidiTool::draw);
+            break;
+        case Action::fullscreen:   toggleFullscreen(); break;
+        case Action::help:         showHelp(); break;
+        case Action::count:        break;
+    }
+}
+
+void SolfaEditor::refreshMidiTools()
+{
+    const int t = (int) roll.getMidiTool();
+    static const Action toolKeys[4] = { Action::midiMove, Action::cutNote, Action::midiErase, Action::midiDraw };
+    static const char* names[4] = { "Déplacer", "Couper", "Effacer", "Créer" };
+    for (int k = 0; k < 4; ++k)
+    {
+        midiToolBtn[k].setToggleState (k == t, juce::dontSendNotification);
+        const auto key = shortcuts.get (toolKeys[k]);
+        midiToolBtn[k].setButtonText (juce::String::fromUTF8 (names[k]) + (key.isValid() ? "  (" + Shortcuts::describe (key) + ")" : juce::String()));
+    }
+    repaint (inspectorArea);
+}
+
+bool SolfaEditor::isFullscreen() const
+{
+    if (processor.isStandalone())
+        return juce::Desktop::getInstance().getKioskModeComponent() != nullptr;
+    return pluginFull;
+}
+
+void SolfaEditor::toggleFullscreen()
+{
+    if (processor.isStandalone())
+    {
+        // Logiciel autonome : vrai plein écran (sans barre de titre ni barre des tâches)
+        auto& desk = juce::Desktop::getInstance();
+        if (desk.getKioskModeComponent() != nullptr) desk.setKioskModeComponent (nullptr, false);
+        else if (auto* top = getTopLevelComponent()) desk.setKioskModeComponent (top, false);
+    }
+    else
+    {
+        // Dans un DAW, la fenêtre appartient au DAW : Solfa s'agrandit à la taille de l'écran
+        if (! pluginFull)
+        {
+            sizeBeforeFull = getLocalBounds();
+            const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds());
+            const auto area = d != nullptr ? d->userArea : juce::Rectangle<int> (0, 0, 1600, 1000);
+            pluginFull = true;
+            setSize (juce::jlimit (980, 4000, area.getWidth()), juce::jlimit (600, 2400, area.getHeight() - 60));
+            toast = juce::String::fromUTF8 ("Solfa prend tout l'écran · Échap ou ") + Shortcuts::describe (shortcuts.get (Action::fullscreen)) + " pour revenir";
+            toastTime = 4.0f;
+        }
+        else
+        {
+            pluginFull = false;
+            if (! sizeBeforeFull.isEmpty()) setSize (sizeBeforeFull.getWidth(), sizeBeforeFull.getHeight());
+        }
+    }
+    fullBtn.setIcon (isFullscreen() ? IconButton::Icon::exitFullscreen : IconButton::Icon::fullscreen);
+    fullBtn.setTooltip (isFullscreen() ? juce::String::fromUTF8 ("Quitter le plein écran") : juce::String::fromUTF8 ("Plein écran"));
+}
+
+void SolfaEditor::showShortcuts()
+{
+    shortcutPanel = std::make_unique<ShortcutPanel> (shortcuts);
+    shortcutPanel->onClose = [this]
+    {
+        juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SolfaEditor> (this)]
+        {
+            if (sp == nullptr) return;
+            sp->shortcutPanel.reset();
+            sp->refreshMidiTools();
+            sp->repaint();
+            sp->grabKeyboardFocus();
+        });
+    };
+    addAndMakeVisible (*shortcutPanel);
+    shortcutPanel->setBounds (getLocalBounds());
+    shortcutPanel->grabKeyboardFocus();
 }
 
 //==============================================================================

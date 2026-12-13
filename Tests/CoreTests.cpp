@@ -196,6 +196,43 @@ int main()
         auto nn = NoteSegmenter::segment (PitchAnalyzer::analyze (v.data(), (int64_t) v.size(), sr, as), sr, as.hopSamples);
         const auto key = detectKey (nn);
         check (key.tonic == 7 && ! key.minor, "tonalité détectée : " + keyName (key) + " (attendu Sol majeur)");
+
+        // Prise réelle (« le livre », Rico) : Ré Mi Ré Mi Fa(tenu) Ré# Mi Do# La.
+        // L'ancienne détection donnait La majeur (Fa tenu hors gamme) : attendu Ré mineur.
+        {
+            const double t[][2] = { {1.07,1.87},{1.90,2.61},{2.61,3.09},{3.09,3.92},{3.92,5.11},{5.52,5.98},{5.98,6.57},{6.57,6.86},{6.86,8.00} };
+            const float pc[] = { 49.90f, 51.75f, 49.55f, 52.19f, 52.83f, 51.34f, 51.86f, 49.33f, 45.49f };
+            std::vector<Note> take;
+            for (int i = 0; i < 9; ++i)
+            {
+                Note n; n.start = (int64_t) (t[i][0] * 48000); n.end = (int64_t) (t[i][1] * 48000); n.pitchCenter = pc[i]; n.level = 0.5f;
+                take.push_back (n);
+            }
+            const auto ranked = rankKeys (take);
+            std::printf ("    classement :");
+            for (size_t i = 0; i < 4 && i < ranked.size(); ++i) std::printf (" %s (+%.3f)", keyName (ranked[i]).c_str(), ranked[i].confidence);
+            std::printf ("\n");
+            // Extrait court qui finit sur La : La mineur et Ré mineur se valent (les deux contiennent le Fa tenu).
+            // Exigé : La majeur n'est plus choisi, Ré mineur est proposé, et l'hésitation est signalée.
+            bool dmInTop = false;
+            for (size_t i = 0; i < 3 && i < ranked.size(); ++i) dmInTop = dmInTop || (ranked[i].tonic == 2 && ranked[i].minor);
+            check (! ranked.empty() && ! (ranked[0].tonic == 9 && ! ranked[0].minor), "prise « le livre » : La majeur n'est plus choisi (" + (ranked.empty() ? std::string ("?") : keyName (ranked[0])) + ")");
+            check (! ranked.empty() && inScale (5, ranked[0]), "prise « le livre » : la gamme choisie contient le Fa tenu");
+            check (dmInTop, "prise « le livre » : Ré mineur fait partie des 3 propositions");
+            check (! ranked.empty() && ranked[0].confidence < kKeyUncertain, "prise « le livre » : tonalité signalée comme incertaine");
+            check (ranked.size() == 24, "24 tonalités classées");
+        }
+        // Les mélodies d'exemple de l'harmonisation : tonalité retrouvée
+        {
+            using namespace solfa::harmonytest;
+            for (const auto& ex : examples())
+            {
+                std::vector<Note> nn2;
+                for (const auto& l : ex.notes) { Note n; n.start = (int64_t) (l.start * 48000); n.end = (int64_t) (l.end * 48000); n.pitchCenter = (float) l.pitch; n.level = 0.5f; nn2.push_back (n); }
+                const auto k = detectKey (nn2);
+                check (k == ex.key, ex.name + " : tonalité détectée " + keyName (k));
+            }
+        }
         const Key laMin { 9, true };
         check (nearestInScale (65.4f, laMin) == 65, "La mineur : 65,4 → Fa (65)");
         check (nearestInScale (66.2f, Key { 7, false }) == 66, "Sol majeur : 66,2 → Fa# (66)");

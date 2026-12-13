@@ -20,8 +20,16 @@ struct Key
     bool operator== (const Key& o) const noexcept { return tonic == o.tonic && minor == o.minor; }
 };
 
-/** Devine la tonalité à partir des notes (durée × volume de chaque hauteur). */
+/** Devine la tonalité à partir des notes : durée × volume de chaque hauteur, note finale
+    renforcée, gammes qui laissent de côté des notes tenues pénalisées.
+    `confidence` = avance du score sur la 2e tonalité (0 = égalité). */
 Key detectKey (const std::vector<Note>& notes);
+
+/** Toutes les tonalités classées, la plus probable d'abord (confidence = avance sur la suivante). */
+std::vector<Key> rankKeys (const std::vector<Note>& notes);
+
+/** En dessous de cette avance, Solfa signale une tonalité incertaine. */
+constexpr float kKeyUncertain = 0.08f;
 
 /** La classe de hauteur (0..11) appartient-elle à la gamme ?
     En mineur, la sensible (7e majeure) est acceptée en plus de la 7e mineure. */

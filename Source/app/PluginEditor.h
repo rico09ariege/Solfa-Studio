@@ -3,6 +3,7 @@
 #pragma once
 
 #include "ModeBar.h"
+#include "Shortcuts.h"
 #include "PianoRoll.h"
 #include "PluginProcessor.h"
 #include "Theme.h"
@@ -14,7 +15,7 @@
 class IconButton : public juce::Button
 {
 public:
-    enum class Icon { play, pause, stop, loop, undo, redo, open, fit, record, help };
+    enum class Icon { play, pause, stop, loop, undo, redo, open, fit, record, help, fullscreen, exitFullscreen };
     IconButton (const juce::String& name, Icon i, bool primary = false);
     void setIcon (Icon i) { if (icon != i) { icon = i; repaint(); } }
     void paintButton (juce::Graphics&, bool over, bool down) override;
@@ -72,13 +73,36 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     juce::TextButton folderBtn { juce::String::fromUTF8 ("Ouvrir le dossier") };
-    juce::TextButton helpOpenBtn { juce::String::fromUTF8 ("Afficher les gestes") };
+    juce::TextButton helpOpenBtn { juce::String::fromUTF8 ("Modifier les raccourcis") };
     juce::Component* keyCtl = nullptr;    // menu de tonalité (prêté par l'éditeur)
     juce::Component* exportCtl = nullptr; // bouton d'export
     juce::String modeText, keyText;
 private:
     std::array<juce::Rectangle<int>, 6> cards;
     bool standalone;
+};
+
+/** Fenêtre (posée sur l'éditeur) pour modifier les raccourcis clavier. */
+class ShortcutPanel : public juce::Component
+{
+public:
+    explicit ShortcutPanel (solfa::Shortcuts& s);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void refresh();
+    std::function<void()> onClose;
+private:
+    class Rows;
+    solfa::Shortcuts& shortcuts;
+    juce::Viewport view;
+    std::unique_ptr<Rows> rows;
+    juce::TextButton resetBtn { juce::String::fromUTF8 ("Valeurs d'origine") }, closeBtn { "Fermer" };
+    int capturing = -1;
+    juce::String message;
+    juce::Rectangle<int> panel;
+    friend class Rows;
 };
 
 class SolfaEditor : public juce::AudioProcessorEditor,
@@ -111,6 +135,11 @@ private:
     void updateInspector();
     void showError (const juce::String&);
     void setMode (int m, bool animate = true);
+    void perform (solfa::Action a);
+    void toggleFullscreen();
+    bool isFullscreen() const;
+    void showShortcuts();
+    void refreshMidiTools();
     void applyMode();
     juce::String footerStatus() const;
 
@@ -160,6 +189,15 @@ private:
     void refreshStyleButtons();
     // Mode audio → MIDI
     juce::TextButton midiSrcBtn[3] { juce::TextButton ("Voix"), juce::TextButton ("Guitare"), juce::TextButton ("Basse") };
+    juce::TextButton midiToolBtn[4] { juce::TextButton (juce::String::fromUTF8 ("Déplacer")), juce::TextButton ("Couper"),
+                                      juce::TextButton ("Effacer"), juce::TextButton (juce::String::fromUTF8 ("Créer")) };
+    juce::TextButton midiResetBtn { juce::String::fromUTF8 ("Recalculer depuis la voix") };
+    // Raccourcis et plein écran
+    solfa::Shortcuts shortcuts;
+    std::unique_ptr<ShortcutPanel> shortcutPanel;
+    IconButton fullBtn { juce::String::fromUTF8 ("Plein écran"), IconButton::Icon::fullscreen };
+    bool pluginFull = false;
+    juce::Rectangle<int> sizeBeforeFull;
     void showTab (int which);
     juce::Slider vibSlider, transSlider;
     juce::TextButton exprResetBtn { juce::String::fromUTF8 ("Expression d'origine") };
@@ -178,7 +216,7 @@ private:
 
     juce::Rectangle<int> headerArea, inspectorArea, footerArea;
     juce::String selTitle, selCents, selInfo;
-    uint32_t lastVersion = 0;
+    uint32_t lastVersion = 0, lastAnalysis = 0;
     double lastTick = 0.0;
     int chipX = 0;
     juce::String lastStatus;

@@ -135,7 +135,24 @@ public:
     /** Exporte la version corrigée. `selectionOnly` : silence hors de la zone sélectionnée
         (le fichier garde sa place sur la timeline : il démarre au début du projet). */
     bool exportTo (const juce::File& dest, const juce::String& format, juce::String& errorOut, bool selectionOnly = false);
-    /** Exporte les notes (hauteur corrigée) en fichier MIDI, calé sur le début du projet. */
+    // ---- Notes MIDI (mode audio → MIDI) ------------------------------------
+    /** Une note MIDI, en secondes depuis le début de la prise. */
+    struct MidiNote { double start = 0.0, end = 0.1; int pitch = 60; int velocity = 96; };
+    /** Les notes MIDI : celles retouchées à la main, sinon une par note chantée (hauteur corrigée). */
+    std::vector<MidiNote> getMidiNotes() const;
+    bool isMidiEdited() const noexcept { return midiEdited.load(); }
+    /** Remplace les notes MIDI (vérifiées, triées) ; annulable. Faux si la liste est refusée. */
+    bool setMidiNotes (std::vector<MidiNote> notes, const juce::String& actionName);
+    /** Revient aux notes calculées depuis la voix ; annulable. */
+    void resetMidiNotes();
+    uint32_t getMidiVersion() const noexcept { return midiVersion.load(); }
+    /** Une note MIDI par note chantée. */
+    static std::vector<MidiNote> midiFromNotes (const std::vector<Note>& notes, double sampleRate, bool edited = true);
+    /** Vérifie et range une liste : valeurs finies, durées ≥ 10 ms, hauteurs 0..127, triée. Faux si invalide. */
+    static bool sanitizeMidi (std::vector<MidiNote>& notes);
+    static constexpr size_t kMaxMidiNotes = 100000;
+
+    /** Exporte les notes MIDI (retouchées ou calculées), calé sur le début du projet. */
     bool exportMidi (const juce::File& dest, juce::String& errorOut, bool selectionOnly = false);
     /** Dossier des fichiers créés pour le glisser-déposer : Documents/Solfa Studio/Exports */
     static juce::File exportsFolder();
@@ -192,6 +209,12 @@ public:
     std::atomic<bool> keyAuto { true };     // suit la tonalité détectée
     std::atomic<int> detectedTonic { -1 };
     std::atomic<bool> detectedMinor { false };
+    /** Avance de la tonalité détectée sur la suivante (petite = incertaine, voir kKeyUncertain). */
+    std::atomic<float> detectedConfidence { 1.0f };
+    /** 2e et 3e tonalités les plus probables (-1 : aucune). */
+    std::array<std::atomic<int>, 2> altTonic { -1, -1 };
+    std::array<std::atomic<bool>, 2> altMinor { false, false };
+    bool isKeyUncertain() const noexcept { return detectedTonic.load() >= 0 && detectedConfidence.load() < kKeyUncertain; }
 
     // ---- Sauvegarde dans le projet du DAW ---------------------------------
     juce::ValueTree toState() const;
@@ -228,6 +251,11 @@ private:
     ChoirLines lastChoirLines;           // protégé par dataMutex
     std::vector<ChoirLock> choirLocks, pendingChoirLocks; // protégés par dataMutex (pending : à rétablir après l'analyse)
     std::atomic<uint32_t> choirLocksVersion { 0 }, choirLinesVersion { 0 };
+    std::vector<MidiNote> midiNotes, pendingMidi;  // protégés par dataMutex
+    std::atomic<bool> midiEdited { false }, pendingMidiEdited { false };
+    std::atomic<uint32_t> midiVersion { 0 };
+    class MidiAction;
+    void setMidiNow (std::vector<MidiNote> notes, bool edited);
     class ChoirLockAction;
     void setChoirLocksNow (std::vector<ChoirLock> locks);
     std::atomic<bool> choirBusy { false };

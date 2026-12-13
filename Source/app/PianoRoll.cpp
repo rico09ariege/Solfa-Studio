@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include "Scale.h"
 #include "Choir.h"
+#include "ModeBar.h"
 
 #include <cmath>
 
@@ -39,7 +40,7 @@ juce::Rectangle<float> PianoRoll::gridArea() const
 
 double PianoRoll::xToSeconds (float x) const { return view.start + (double) (x - gridArea().getX()) / view.pxPerSec; }
 float PianoRoll::secondsToX (double s) const { return gridArea().getX() + (float) ((s - view.start) * view.pxPerSec); }
-float PianoRoll::pitchToY (float midi) const { return gridArea().getY() + (view.topMidi - midi) * view.semitoneH; }
+float PianoRoll::pitchToY (float pitch) const { return gridArea().getY() + (view.topMidi - pitch) * view.semitoneH; }
 float PianoRoll::yToPitch (float y) const { return view.topMidi - (y - gridArea().getY()) / view.semitoneH; }
 
 //==============================================================================
@@ -279,6 +280,7 @@ void PianoRoll::tick (float dt)
             else *cur = tgt;
         }
     }
+    refreshMidi();
     updateGhostTargets();
     const float kc = smoothFactor (dt, 0.07f);
     for (int v = 0; v < 4; ++v)
@@ -305,7 +307,9 @@ void PianoRoll::setMode (int m)
     m = juce::jlimit (0, 2, m);
     if (m == rollMode) return;
     rollMode = m;
-    if (drag == Drag::notes || drag == Drag::choir) drag = Drag::none;
+    if (drag == Drag::midi) { midi = midiStart; midiDrag = MidiDrag::none; previewMidi (-1); }
+    if (drag == Drag::notes || drag == Drag::choir || drag == Drag::midi) drag = Drag::none;
+    midiHover = -1;
     hover = -1;
     choirHover = {};
     repaint();
@@ -606,9 +610,9 @@ void PianoRoll::drawGhosts (juce::Graphics& g, juce::Rectangle<float> area)
     // Une note déplacée à la main est « verrouillée » : trait plein et petit cadenas.
     if (session.getChoirMask() != 0 && session.listenEdited.load() && ghostAmt > 0.01f)
     {
-        const juce::Colour violet (0xffc4a1ff);
         for (int v = 0; v < 4; ++v)
         {
+            const juce::Colour violet = voiceColour (v); // chaque voix a sa couleur (comme dans le panneau)
             const auto& anim = ghostAnim[(size_t) v];
             for (int i = 0; i < (int) std::min (anim.size(), notes.size()); ++i)
             {
@@ -651,33 +655,307 @@ void PianoRoll::drawGhosts (juce::Graphics& g, juce::Rectangle<float> area)
 
 }
 
-// Notes MIDI (mode audio → MIDI) : une note par note chantée, à la hauteur corrigée
+// Notes MIDI (mode audio → MIDI) : retouchées à la main, ou une par note chantée
 void PianoRoll::drawMidi (juce::Graphics& g, juce::Rectangle<float> area)
 {
     if (midiAmt < 0.01f) return;
     const juce::Colour cyan (0xff5cc8ff);
-    for (int i = 0; i < (int) notes.size(); ++i)
+    for (int i = 0; i < (int) midi.size(); ++i)
     {
-        const auto b0 = blobBounds (i);
-        if (b0.getRight() < area.getX() || b0.getX() > area.getRight()) continue;
-        const float ap = ((size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f) * midiAmt;
-        const int m = (int) std::lround (session.listenEdited.load() ? notes[(size_t) i].editedPitch() : notes[(size_t) i].pitchCenter);
-        const float h = juce::jlimit (6.0f, 20.0f, view.semitoneH * 0.55f);
-        const juce::Rectangle<float> r (b0.getX(), pitchToY ((float) m) - h * 0.5f, b0.getWidth(), h);
+        const auto r = midiBounds (midi[(size_t) i]);
+        if (r.getRight() < area.getX() || r.getX() > area.getRight()) continue;
+        const float ap = midiAmt;
+        const bool sel = midiSel.count (i) > 0, hov = i == midiHover;
         juce::Path p;
         p.addRoundedRectangle (r, 3.0f);
-        juce::DropShadow (cyan.withAlpha (0.40f * ap), 12, {}).drawForPath (g, p);
-        g.setColour (cyan.withAlpha (0.85f * ap));
+        juce::DropShadow (cyan.withAlpha ((sel ? 0.7f : 0.40f) * ap), sel ? 16 : 12, {}).drawForPath (g, p);
+        g.setColour (cyan.withAlpha ((sel ? 1.0f : (hov ? 0.92f : 0.82f)) * ap));
         g.fillPath (p);
-        g.setColour (cyan.brighter (0.4f).withAlpha (ap));
-        g.strokePath (p, juce::PathStrokeType (1.0f));
-        if (r.getWidth() > 34.0f && h >= 11.0f)
+        g.setColour ((sel ? text : cyan.brighter (0.4f)).withAlpha (ap));
+        g.strokePath (p, juce::PathStrokeType (sel ? 2.0f : 1.0f));
+        if (hov && midiTool == MidiTool::move && midiHoverEdge)
+        {
+            g.setColour (text.withAlpha (ap));
+            g.fillRoundedRectangle (r.withLeft (r.getRight() - 4.0f).reduced (0.0f, 2.0f), 1.5f);
+        }
+        if (r.getWidth() > 34.0f && r.getHeight() >= 11.0f)
         {
             g.setColour (bg.withAlpha (0.9f * ap));
             g.setFont (mono (10.0f));
-            g.drawText (noteName (m), r.reduced (5.0f, 0.0f), juce::Justification::centredLeft, false);
+            g.drawText (noteName (midi[(size_t) i].pitch), r.reduced (5.0f, 0.0f), juce::Justification::centredLeft, false);
         }
     }
+}
+
+//==============================================================================
+// Édition des notes MIDI
+juce::Rectangle<float> PianoRoll::midiBounds (const Session::MidiNote& m) const
+{
+    const float h = juce::jlimit (6.0f, 20.0f, view.semitoneH * 0.55f);
+    const float x0 = secondsToX (m.start), x1 = secondsToX (m.end);
+    return { x0, pitchToY ((float) m.pitch) - h * 0.5f, std::max (3.0f, x1 - x0), h };
+}
+
+int PianoRoll::hitMidi (juce::Point<float> p, bool* atEdge) const
+{
+    if (rollMode != 2) return -1;
+    for (int i = (int) midi.size() - 1; i >= 0; --i)
+    {
+        const auto r = midiBounds (midi[(size_t) i]);
+        if (r.expanded (2.0f, 3.0f).contains (p))
+        {
+            if (atEdge != nullptr) *atEdge = r.getWidth() > 14.0f && p.x > r.getRight() - 7.0f;
+            return i;
+        }
+    }
+    return -1;
+}
+
+void PianoRoll::refreshMidi (bool force)
+{
+    if (drag == Drag::midi && ! force) return; // pendant un geste : copie locale
+    // Les notes calculées suivent la voix (retouches, Avant / Après) ; les notes retouchées ne changent qu'avec le MIDI
+    const uint64_t key = ((uint64_t) session.getMidiVersion() << 33) ^ ((uint64_t) session.getNotesVersion() << 1)
+                       ^ (session.listenEdited.load() ? 1u : 0u);
+    if (key == seenMidiKey && ! force) return;
+    seenMidiKey = key;
+    midi = session.getMidiNotes();
+    for (auto it = midiSel.begin(); it != midiSel.end();)
+        it = (*it >= (int) midi.size()) ? midiSel.erase (it) : std::next (it);
+    if (midiHover >= (int) midi.size()) midiHover = -1;
+    repaint();
+}
+
+void PianoRoll::setMidiTool (MidiTool t)
+{
+    midiTool = t;
+    updateMidiCursor (getMouseXYRelative().toFloat());
+    if (onMidiChanged) onMidiChanged();
+    repaint();
+}
+
+void PianoRoll::previewMidi (int pitch)
+{
+    if (pitch == midiPreview) return;
+    if (midiPreview >= 0) session.pianoNoteOff (midiPreview);
+    midiPreview = pitch;
+    if (pitch >= 0) session.pianoNoteOn (pitch);
+}
+
+void PianoRoll::commitMidi (const juce::String& name)
+{
+    if (! session.setMidiNotes (midi, name) && onMessage)
+        onMessage (juce::String::fromUTF8 ("Modification MIDI refusée (note trop courte ?)"));
+    refreshMidi (true);
+    if (onMidiChanged) onMidiChanged();
+}
+
+void PianoRoll::cutMidiAt (int index, double t)
+{
+    if (index < 0 || index >= (int) midi.size()) return;
+    auto& m = midi[(size_t) index];
+    if (t - m.start < 0.02 || m.end - t < 0.02)
+    {
+        if (onMessage) onMessage (juce::String::fromUTF8 ("Trop près du bord de la note pour couper."));
+        return;
+    }
+    auto second = m;
+    second.start = t;
+    m.end = t;
+    midi.insert (midi.begin() + index + 1, second);
+    midiSel = { index + 1 };
+    commitMidi (juce::String::fromUTF8 ("Couper une note MIDI"));
+    if (onMessage) onMessage (juce::String::fromUTF8 ("Note MIDI coupée · Ctrl+Z pour annuler"));
+}
+
+void PianoRoll::deleteSelectedMidi()
+{
+    if (rollMode != 2 || midiSel.empty()) return;
+    std::vector<Session::MidiNote> kept;
+    for (int i = 0; i < (int) midi.size(); ++i)
+        if (! midiSel.count (i)) kept.push_back (midi[(size_t) i]);
+    const int n = (int) (midi.size() - kept.size());
+    midi = std::move (kept);
+    midiSel.clear();
+    commitMidi (juce::String::fromUTF8 ("Effacer des notes MIDI"));
+    if (onMessage) onMessage (juce::String (n) + juce::String::fromUTF8 (n > 1 ? " notes MIDI effacées · Ctrl+Z pour annuler" : " note MIDI effacée · Ctrl+Z pour annuler"));
+}
+
+void PianoRoll::updateMidiCursor (juce::Point<float> p)
+{
+    if (rollMode != 2) return;
+    bool edge = false;
+    const int h = hitMidi (p, &edge);
+    if (h != midiHover || edge != midiHoverEdge) { midiHover = h; midiHoverEdge = edge; repaint(); }
+    if (p.x < (float) keysWidth || p.y < (float) rulerHeight) return;
+    switch (midiTool)
+    {
+        case MidiTool::move:  setMouseCursor (h < 0 ? juce::MouseCursor::NormalCursor
+                                              : (edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownLeftRightResizeCursor)); break;
+        case MidiTool::cut:   setMouseCursor (h >= 0 ? juce::MouseCursor::IBeamCursor : juce::MouseCursor::NormalCursor); break;
+        case MidiTool::erase: setMouseCursor (h >= 0 ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor); break;
+        case MidiTool::draw:  setMouseCursor (h >= 0 ? juce::MouseCursor::UpDownLeftRightResizeCursor : juce::MouseCursor::CrosshairCursor); break;
+    }
+}
+
+bool PianoRoll::midiMouseDown (const juce::MouseEvent& e)
+{
+    bool edge = false;
+    const int h = hitMidi (e.position, &edge);
+    const double t = std::max (0.0, xToSeconds (e.position.x));
+    midiChanged = false;
+    midiStart = midi;
+
+    if (e.mods.isPopupMenu())
+    {
+        if (h < 0) return false;
+        juce::PopupMenu m;
+        m.addSectionHeader (juce::String::fromUTF8 ("Note MIDI · ") + noteName (midi[(size_t) h].pitch));
+        m.addItem (1, juce::String::fromUTF8 ("Couper ici"));
+        m.addItem (2, juce::String::fromUTF8 ("Effacer"));
+        juce::Component::SafePointer<PianoRoll> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this)
+                                                   .withTargetScreenArea ({ getScreenX() + (int) e.position.x, getScreenY() + (int) e.position.y, 1, 1 }),
+                         [safe, h, t] (int r)
+                         {
+                             if (safe == nullptr || h >= (int) safe->midi.size()) return;
+                             if (r == 1) safe->cutMidiAt (h, t);
+                             else if (r == 2) { safe->midiSel = { h }; safe->deleteSelectedMidi(); }
+                         });
+        return true;
+    }
+
+    switch (midiTool)
+    {
+        case MidiTool::cut:
+            if (h < 0) return false;
+            cutMidiAt (h, t);
+            return true;
+
+        case MidiTool::erase:
+            drag = Drag::midi;
+            midiDrag = MidiDrag::erase;
+            midiAction = juce::String::fromUTF8 ("Effacer des notes MIDI");
+            if (h >= 0) { midi.erase (midi.begin() + h); midiSel.clear(); midiHover = -1; midiChanged = true; repaint(); }
+            return true;
+
+        case MidiTool::draw:
+            if (h < 0)
+            {
+                // nouvelle note : de l'endroit du clic jusqu'au relâcher, sur la hauteur cliquée
+                Session::MidiNote n;
+                n.start = t;
+                n.end = t + 0.25;
+                n.pitch = juce::jlimit (0, 127, (int) std::lround (yToPitch (e.position.y)));
+                n.velocity = 96;
+                midi.push_back (n);
+                midiAnchor = (int) midi.size() - 1;
+                midiSel = { midiAnchor };
+                drag = Drag::midi;
+                midiDrag = MidiDrag::draw;
+                midiChanged = true;
+                midiAction = juce::String::fromUTF8 ("Créer une note MIDI");
+                previewMidi (n.pitch);
+                repaint();
+                return true;
+            }
+            [[fallthrough]];
+
+        case MidiTool::move:
+            if (h < 0) return false;
+            if (e.mods.isShiftDown()) { if (midiSel.count (h)) midiSel.erase (h); else midiSel.insert (h); }
+            else if (! midiSel.count (h)) midiSel = { h };
+            if (! midiSel.count (h)) { repaint(); return true; }
+            drag = Drag::midi;
+            midiAnchor = h;
+            midiDrag = edge ? MidiDrag::resize : MidiDrag::move;
+            midiAction = edge ? juce::String::fromUTF8 ("Allonger une note MIDI") : juce::String::fromUTF8 ("Déplacer des notes MIDI");
+            previewMidi (midi[(size_t) h].pitch);
+            if (onMidiChanged) onMidiChanged();
+            repaint();
+            return true;
+    }
+    return false;
+}
+
+void PianoRoll::midiMouseDrag (const juce::MouseEvent& e)
+{
+    const double t = std::max (0.0, xToSeconds (e.position.x));
+    const double dt = t - std::max (0.0, xToSeconds (downPos.x));
+    switch (midiDrag)
+    {
+        case MidiDrag::erase:
+        {
+            const int h = hitMidi (e.position);
+            if (h >= 0) { midi.erase (midi.begin() + h); midiChanged = true; midiHover = -1; repaint(); }
+            break;
+        }
+        case MidiDrag::draw:
+            if (midiAnchor >= 0 && midiAnchor < (int) midi.size())
+            {
+                auto& n = midi[(size_t) midiAnchor];
+                n.end = std::max (n.start + 0.05, t);
+                repaint();
+            }
+            break;
+        case MidiDrag::resize:
+            if (midiAnchor >= 0 && midiAnchor < (int) midi.size() && midiAnchor < (int) midiStart.size())
+            {
+                auto& n = midi[(size_t) midiAnchor];
+                n.end = std::max (n.start + 0.03, midiStart[(size_t) midiAnchor].end + dt);
+                midiChanged = std::abs (n.end - midiStart[(size_t) midiAnchor].end) > 1.0e-4;
+                repaint();
+            }
+            break;
+        case MidiDrag::move:
+        {
+            const int dp = (int) std::lround (-(e.position.y - downPos.y) / view.semitoneH);
+            // ne pas sortir du début de la prise ni du clavier MIDI
+            double shift = dt;
+            int dpc = dp;
+            for (int i : midiSel)
+                if (i < (int) midiStart.size())
+                {
+                    shift = std::max (shift, -midiStart[(size_t) i].start);
+                    dpc = juce::jlimit (-midiStart[(size_t) i].pitch, 127 - midiStart[(size_t) i].pitch, dpc);
+                }
+            for (int i : midiSel)
+                if (i < (int) midi.size() && i < (int) midiStart.size())
+                {
+                    const auto& o = midiStart[(size_t) i];
+                    midi[(size_t) i].start = o.start + shift;
+                    midi[(size_t) i].end = o.end + shift;
+                    midi[(size_t) i].pitch = o.pitch + dpc;
+                }
+            midiChanged = std::abs (shift) > 1.0e-4 || dpc != 0;
+            if (midiAnchor >= 0 && midiAnchor < (int) midi.size()) previewMidi (midi[(size_t) midiAnchor].pitch);
+            repaint();
+            break;
+        }
+        case MidiDrag::none: break;
+    }
+}
+
+void PianoRoll::midiMouseUp()
+{
+    previewMidi (-1);
+    const auto d = midiDrag;
+    midiDrag = MidiDrag::none;
+    drag = Drag::none;
+    if (midiChanged && d != MidiDrag::none)
+    {
+        // les indices de la sélection suivent le tri par début
+        std::vector<std::pair<Session::MidiNote, bool>> tagged;
+        for (int i = 0; i < (int) midi.size(); ++i) tagged.push_back ({ midi[(size_t) i], midiSel.count (i) > 0 });
+        std::stable_sort (tagged.begin(), tagged.end(), [] (const auto& a, const auto& b) { return a.first.start < b.first.start; });
+        midi.clear();
+        midiSel.clear();
+        for (int i = 0; i < (int) tagged.size(); ++i) { midi.push_back (tagged[(size_t) i].first); if (tagged[(size_t) i].second) midiSel.insert (i); }
+        commitMidi (midiAction);
+    }
+    else
+        refreshMidi (true);
+    midiChanged = false;
 }
 
 void PianoRoll::resized()
@@ -953,6 +1231,11 @@ void PianoRoll::paint (juce::Graphics& g)
 //==============================================================================
 void PianoRoll::mouseMove (const juce::MouseEvent& e)
 {
+    if (rollMode == 2 && e.position.x >= (float) keysWidth && e.position.y >= (float) rulerHeight)
+    {
+        updateMidiCursor (e.position);
+        return;
+    }
     const int h = hitNote (e.position);
     if (h != hover) { hover = h; repaint(); }
     const auto gh = h < 0 ? hitChoir (e.position) : GhostHit{};
@@ -993,6 +1276,9 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
         repaint();
         return;
     }
+
+    if (rollMode == 2 && midiMouseDown (e))
+        return;
 
     const int h = hitNote (e.position);
     if (h >= 0 && e.mods.isPopupMenu())
@@ -1121,6 +1407,7 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
             }
             break;
         }
+        case Drag::midi: midiMouseDrag (e); break;
         case Drag::none: break;
     }
 }
@@ -1143,6 +1430,7 @@ void PianoRoll::mouseUp (const juce::MouseEvent& e)
         pianoMidi = -1;
     }
     session.stopNotePreview();
+    if (drag == Drag::midi) { midiMouseUp(); return; }
     if (drag == Drag::choir)
     {
         session.pianoNoteOff (choirDragPitch);
@@ -1189,6 +1477,7 @@ void PianoRoll::mouseDoubleClick (const juce::MouseEvent& e)
         return;
     }
     if (e.position.x < (float) keysWidth) return;
+    if (rollMode == 2 && hitMidi (e.position) >= 0) return; // double-clic sur une note MIDI : rien de spécial
     const int h = hitNote (e.position);
     if (h < 0)
     {

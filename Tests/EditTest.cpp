@@ -5,6 +5,7 @@
 #include "PianoRoll.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "Shortcuts.h"
 #include "PitchAnalyzer.h"
 #include "NoteSegmenter.h"
 #include <cmath>
@@ -48,6 +49,23 @@ static float pitchBetween (const juce::File& f, double t0, double t1)
     if (v.empty()) return 0.0f;
     std::nth_element (v.begin(), v.begin() + (long) (v.size() / 2), v.end());
     return v[v.size() / 2];
+}
+
+// Geste de souris simulé sur un composant (clic, glisser, relâcher)
+static void gesture (juce::Component& c, juce::Point<float> from, juce::Point<float> to, juce::ModifierKeys extra = {})
+{
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto t = juce::Time::getCurrentTime();
+    const auto mods = extra.withFlags (juce::ModifierKeys::leftButtonModifier);
+    auto ev = [&] (juce::Point<float> p, bool dragged)
+    {
+        return juce::MouseEvent (src, p, mods, juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &c, &c, t, from, t, 1, dragged);
+    };
+    c.mouseDown (ev (from, false));
+    if (to != from) { c.mouseDrag (ev ((from + to) * 0.5f, true)); c.mouseDrag (ev (to, true)); }
+    c.mouseUp (juce::MouseEvent (src, to, extra, juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &c, &c, t, from, t, 1, to != from));
 }
 
 int main()
@@ -240,7 +258,155 @@ int main()
     check (s.clearChoirLocks (-1) == 1 && s.getChoirLocks().empty(), "tout libérer");
     waitReady (s);
 
-    // 8. Fenêtre : les quatre modes de travail
+    // 8. Notes MIDI retouchées à la main
+    {
+        const auto calc = s.getMidiNotes();
+        check (! s.isMidiEdited() && calc.size() == s.getNotes().size(), "MIDI : une note par note chantée au départ");
+        auto m = calc;
+        m[0].pitch += 2;                                           // déplacer
+        auto cutB = m[1]; const double mid = (m[1].start + m[1].end) * 0.5; m[1].end = mid; cutB.start = mid;
+        m.push_back (cutB);                                        // couper
+        m.erase (m.begin());                                       // effacer la première
+        Session::MidiNote created; created.start = 1.9; created.end = 1.95; created.pitch = 72; m.push_back (created); // créer
+        check (s.setMidiNotes (m, "test"), "MIDI : retouches acceptées");
+        auto got = s.getMidiNotes();
+        check (s.isMidiEdited() && got.size() == calc.size() + 1, "MIDI : couper + effacer + créer");
+        bool sorted = true;
+        for (size_t i = 1; i < got.size(); ++i) sorted = sorted && got[i - 1].start <= got[i].start;
+        check (sorted, "MIDI : notes rangées dans le temps");
+        // refus : note trop courte, valeur absurde
+        auto bad = got; bad[0].end = bad[0].start + 0.001;
+        check (! s.setMidiNotes (bad, "x") && s.getMidiNotes().size() == got.size(), "MIDI : note de 1 ms refusée");
+        bad = got; bad[0].pitch = 300;
+        check (! s.setMidiNotes (bad, "x"), "MIDI : hauteur hors clavier refusée");
+        bad = got; bad[0].start = std::nan ("");
+        check (! s.setMidiNotes (bad, "x"), "MIDI : valeur non numérique refusée");
+        // export relu
+        auto mf = dir.getChildFile ("retouche.mid");
+        check (s.exportMidi (mf, err), "MIDI : export");
+        {
+            juce::FileInputStream in (mf);
+            juce::MidiFile file;
+            const bool readOk = in.openedOk() && file.readFrom (in);
+            int ons = 0; bool has72 = false;
+            if (readOk)
+                for (int t = 0; t < file.getNumTracks(); ++t)
+                    for (auto* ev : *file.getTrack (t))
+                        if (ev->message.isNoteOn()) { ++ons; has72 = has72 || ev->message.getNoteNumber() == 72; }
+            check (readOk && ons == (int) got.size() && has72, "MIDI : le fichier exporté contient les notes retouchées");
+        }
+        // sauvegarde / rechargement (comme dans le DAW : XML)
+        {
+            auto xml = s.toState().createXml();
+            Session s5; s5.setProcessingSampleRate (sr);
+            s5.restoreState (juce::ValueTree::fromXml (*xml));
+            check (waitReady (s5), "MIDI : projet rechargé");
+            const auto r = s5.getMidiNotes();
+            bool same = s5.isMidiEdited() && r.size() == got.size();
+            for (size_t i = 0; same && i < r.size(); ++i) same = r[i].pitch == got[i].pitch && std::abs (r[i].start - got[i].start) < 1.0e-6;
+            check (same, "MIDI : retouches rechargées avec le projet");
+            // liste abîmée : ignorée en entier
+            auto st = s.toState();
+            auto mt = st.getChildWithName ("MIDI");
+            if (mt.getNumChildren() > 0) mt.getChild (0).setProperty ("p", 999, nullptr);
+            Session s6; s6.setProcessingSampleRate (sr);
+            s6.restoreState (juce::ValueTree::fromXml (*st.createXml()));
+            check (waitReady (s6) && ! s6.isMidiEdited(), "MIDI : liste abîmée ignorée, notes recalculées");
+        }
+        s.getUndoManager().undo();
+        check (! s.isMidiEdited() && s.getMidiNotes().size() == calc.size(), "MIDI : annuler revient au calcul depuis la voix");
+        s.getUndoManager().redo();
+        check (s.isMidiEdited(), "MIDI : rétablir");
+        s.resetMidiNotes();
+        check (! s.isMidiEdited(), "MIDI : recalculer depuis la voix");
+    }
+
+    // 9. Raccourcis
+    {
+        auto f = dir.getChildFile ("raccourcis.settings");
+        f.deleteFile();
+        {
+            Shortcuts sc (f);
+            Action a;
+            check (sc.find (juce::KeyPress ('1'), a) && a == Action::modeEditor, "raccourcis : 1 → mode Éditeur");
+            check (sc.find (juce::KeyPress ('&'), a) && a == Action::modeEditor, "raccourcis : & (AZERTY) → mode Éditeur");
+            check (sc.find (juce::KeyPress ('1', juce::ModifierKeys::shiftModifier, 0), a) && a == Action::modeEditor, "raccourcis : Maj + 1 marche aussi");
+            check (sc.find (juce::KeyPress ('z', juce::ModifierKeys::ctrlModifier, 0), a) && a == Action::undo, "raccourcis : Ctrl + z → annuler");
+            const auto lost = sc.set (Action::fitAll, juce::KeyPress ('V'));
+            check (lost == Action::midiMove && ! sc.get (Action::midiMove).isValid(), "raccourcis : une touche reprise est retirée à l'autre action");
+            check (sc.set (Action::play, juce::KeyPress (juce::KeyPress::escapeKey)) == Action::count && sc.get (Action::play).isValid(),
+                   "raccourcis : touche réservée refusée");
+        }
+        {
+            Shortcuts sc (f);
+            Action a;
+            check (sc.find (juce::KeyPress ('V'), a) && a == Action::fitAll, "raccourcis : enregistrés et relus");
+            sc.resetAll();
+            check (sc.find (juce::KeyPress ('V'), a) && a == Action::midiMove, "raccourcis : valeurs d'origine");
+        }
+        // fichier modifié à la main : valeurs absurdes ignorées, doublons retirés
+        f.replaceWithText ("<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"key.play\" val=\"#&lt;script&gt;\"/>"
+                           "<VALUE name=\"key.fitAll\" val=\"1\"/><VALUE name=\"key.undo\" val=\"" + juce::String::repeatedString ("x", 5000) + "\"/></PROPERTIES>");
+        {
+            Shortcuts sc (f);
+            Action a;
+            check (sc.find (juce::KeyPress ('1'), a), "raccourcis : la touche 1 reste attribuée une seule fois");
+            int n1 = 0;
+            for (int i = 0; i < Shortcuts::numActions; ++i) n1 += Shortcuts::same (sc.get ((Action) i), juce::KeyPress ('1')) ? 1 : 0;
+            check (n1 == 1, "raccourcis : pas de doublon après un fichier abîmé");
+        }
+        f.deleteFile();
+    }
+
+    // 10. Outils MIDI à la souris (gestes simulés dans le piano-roll)
+    {
+        s.resetMidiNotes();
+        PianoRoll roll (s);
+        roll.setSize (1000, 460);
+        roll.setMode (2);
+        for (int k = 0; k < 90; ++k) { roll.refresh(); roll.tick (1.0f / 60.0f); }
+        roll.fitAll (false);
+        for (int k = 0; k < 30; ++k) roll.tick (1.0f / 60.0f);
+        auto m0 = roll.devMidi();
+        check (m0.size() == s.getNotes().size(), "souris MIDI : notes affichées");
+        if (m0.size() >= 2)
+        {
+            // Déplacer : la 1re note monte de 2 demi-tons
+            roll.setMidiTool (PianoRoll::MidiTool::move);
+            const auto a = roll.devPoint ((m0[0].start + m0[0].end) * 0.5, (float) m0[0].pitch);
+            gesture (roll, a, roll.devPoint ((m0[0].start + m0[0].end) * 0.5, (float) m0[0].pitch + 2.0f));
+            auto m1 = s.getMidiNotes();
+            check (s.isMidiEdited() && m1[0].pitch == m0[0].pitch + 2 && std::abs (m1[0].start - m0[0].start) < 0.02,
+                   "souris MIDI : Déplacer monte la note de 2 demi-tons");
+            // Couper la 2e note en son milieu
+            roll.setMidiTool (PianoRoll::MidiTool::cut);
+            const double cm = (m1[1].start + m1[1].end) * 0.5;
+            const auto pc = roll.devPoint (cm, (float) m1[1].pitch);
+            gesture (roll, pc, pc);
+            auto m2 = s.getMidiNotes();
+            check (m2.size() == m1.size() + 1 && std::abs (m2[1].end - cm) < 0.02 && std::abs (m2[2].start - cm) < 0.02,
+                   "souris MIDI : Couper sépare la note en deux");
+            // Effacer la 1re note
+            roll.setMidiTool (PianoRoll::MidiTool::erase);
+            const auto pe = roll.devPoint ((m2[0].start + m2[0].end) * 0.5, (float) m2[0].pitch);
+            gesture (roll, pe, pe);
+            auto m3 = s.getMidiNotes();
+            check (m3.size() == m2.size() - 1 && m3[0].start > m2[0].start, "souris MIDI : Effacer retire la note");
+            // Créer une note dans le vide (entre les deux notes chantées, en haut)
+            roll.setMidiTool (PianoRoll::MidiTool::draw);
+            const auto p0 = roll.devPoint (0.6, 66.0f), p1 = roll.devPoint (0.75, 66.0f);
+            gesture (roll, p0, p1);
+            auto m4 = s.getMidiNotes();
+            bool found = false;
+            for (auto& n : m4) found = found || (n.pitch == 66 && std::abs (n.start - 0.6) < 0.02 && std::abs (n.end - 0.75) < 0.02);
+            check (m4.size() == m3.size() + 1 && found, "souris MIDI : Créer dessine une note de 0,60 à 0,75 s");
+            // Tout s'annule pas à pas
+            for (int u = 0; u < 4; ++u) s.getUndoManager().undo();
+            check (! s.isMidiEdited(), "souris MIDI : 4 annulations reviennent au départ");
+        }
+    }
+
+    // 11. Fenêtre : les quatre modes de travail
     {
         SolfaProcessor proc;
         auto& ps = proc.getSession();
@@ -256,6 +422,16 @@ int main()
         }
         ed->setSize (980, 600); // taille minimale : rien ne doit planter
         for (int m = 0; m < 4; ++m) { ed->keyPressed (juce::KeyPress ('1' + m)); ed->createComponentSnapshot (ed->getLocalBounds()); }
+        // outils MIDI au clavier, plein écran
+        auto* sed = dynamic_cast<SolfaEditor*> (ed.get());
+        check (sed != nullptr, "fenêtre Solfa");
+        ed->keyPressed (juce::KeyPress ('D'));
+        check (ps.uiMode.load() == 2, "touche D : passe en mode MIDI (outil Créer)");
+        const int w0 = ed->getWidth(), h0 = ed->getHeight();
+        ed->keyPressed (juce::KeyPress (juce::KeyPress::F11Key));
+        const int wf = ed->getWidth();
+        ed->keyPressed (juce::KeyPress (juce::KeyPress::F11Key));
+        check (wf >= w0 && ed->getWidth() == w0 && ed->getHeight() == h0, "plein écran puis retour à la taille d'avant");
         ed->keyPressed (juce::KeyPress ('2'));
         juce::MemoryBlock mb;
         proc.getStateInformation (mb);

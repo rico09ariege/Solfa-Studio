@@ -30,6 +30,11 @@ static const char* kIcons[modeCount] = {
 
 const ModeInfo& modeInfo (int m) { return kModes[juce::jlimit (0, (int) modeCount - 1, m)]; }
 juce::Colour modeColour (int m) { return juce::Colour (modeInfo (m).colour); }
+juce::Colour voiceColour (int v)
+{
+    static const juce::uint32 c[4] = { 0xffc4a1ff, 0xffff8ad8, 0xff7ee0b5, 0xffffd36b };
+    return juce::Colour (c[juce::jlimit (0, 3, v)]);
+}
 
 ModeBar::ModeBar()
 {
