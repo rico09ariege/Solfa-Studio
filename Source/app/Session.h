@@ -51,6 +51,8 @@ public:
     std::vector<PitchFrame> getFrames() const;
     int getHopSamples() const noexcept { return hop; }
     uint32_t getNotesVersion() const noexcept { return notesVersion.load(); }
+    /** Change à chaque nouvelle analyse (pas lors d'une coupe ou d'un recollage). */
+    uint32_t getAnalysisId() const noexcept { return analysisId.load(); }
 
     // ---- Édition (annulable) ---------------------------------------------
     /** Valeurs d'édition d'une note ; NaN = inchangé. */
@@ -72,6 +74,16 @@ public:
     void setShifts (const std::vector<int>& indices, const std::vector<float>& newShifts,
                     bool undoable = true, const juce::String& name = juce::String::fromUTF8 ("Déplacer"));
     juce::UndoManager& getUndoManager() noexcept { return undo; }
+
+    // ---- Découpe des notes (annulable) -------------------------------------
+    /** Coupe la note `index` en deux à l'échantillon `atSample` (fin de mot, inflexion…).
+        Les deux parties gardent les retouches de la note : rien ne change à l'écoute
+        tant qu'on ne les modifie pas. Renvoie false (avec la raison) si c'est impossible. */
+    bool splitNote (int index, int64_t atSample, juce::String& why);
+    /** Recolle la note `index` avec la suivante. */
+    bool mergeWithNext (int index, juce::String& why);
+    /** Vrai si l'utilisateur a coupé ou recollé des notes (le découpage est alors sauvegardé). */
+    bool isLayoutEdited() const noexcept { return layoutEdited.load(); }
 
     // ---- Lecture (appelé par le thread audio) -----------------------------
     /** Remplit le buffer si un fichier est chargé et en lecture. Renvoie true si a écrit. */
@@ -138,6 +150,8 @@ public:
     std::array<std::atomic<float>, 4> voicePan { -0.45f, 0.45f, 0.25f, -0.25f };
     std::atomic<bool> choirListen { true };
     bool isChoirBusy() const noexcept { return choirBusy.load(); }
+    /** Vrai tant qu'un rendu des retouches est demandé ou en cours. */
+    bool isRendering() const noexcept { return renderRequested.load() || renderBusy.load(); }
     /** Style d'harmonie : 0 classique (transposition), 1 pop, 2 choral (voir Harmonizer.h). */
     void setChoirStyle (int style);
     int getChoirStyle() const noexcept { return choirStyle.load(); }
@@ -202,6 +216,7 @@ private:
     std::atomic<int64_t> length { 0 };
     std::atomic<uint32_t> notesVersion { 0 };
     std::atomic<bool> renderRequested { false };
+    std::atomic<bool> renderBusy { false };
     std::atomic<bool> loadRequested { false };
     juce::File pendingFile;
     juce::String lastError;
@@ -212,6 +227,12 @@ private:
     std::vector<PendingEdit> pendingEdits;
 
     class ShiftAction;
+    class LayoutAction;
+    void setNotesLayout (std::vector<Note> newNotes);
+    static Note noteFromFrames (const std::vector<PitchFrame>& frames, int hopSamples, int64_t start, int64_t end, const Note& editsFrom);
+    std::vector<std::pair<double, double>> pendingLayout; // découpage sauvegardé, en secondes (protégé par dataMutex)
+    std::atomic<bool> layoutEdited { false };
+    std::atomic<uint32_t> analysisId { 0 };
     struct Realtime;
     std::unique_ptr<Realtime> rt;
     std::atomic<int> previewRequest { 0 };

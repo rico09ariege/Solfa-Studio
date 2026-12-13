@@ -31,6 +31,14 @@ public:
     void zoomToRange();
     void clearRange();
     std::function<void()> onSelectionChanged;
+    /** Message court à afficher (ex. : coupe impossible). */
+    std::function<void (const juce::String&)> onMessage;
+
+    /** Coupe la note survolée sous la souris (touche C). */
+    void cutAtMouse();
+    /** Coupe la note `index` à la position x (pixels). */
+    void cutNoteAt (int index, float x);
+    void mergeNotes (int first);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -49,6 +57,10 @@ public:
 private:
     struct View { double start = 0.0, pxPerSec = 120.0; float semitoneH = 20.0f, topMidi = 79.0f; };
 
+    void showNoteMenu (int index, float x);
+    uint32_t seenAnalysis = 0xffffffffu;
+    std::set<int> pendingSelection;
+    bool hasPendingSelection = false;
     double xToSeconds (float x) const;
     float secondsToX (double s) const;
     float pitchToY (float midi) const;

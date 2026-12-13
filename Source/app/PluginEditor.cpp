@@ -370,6 +370,7 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     addAndMakeVisible (roll);
     addAndMakeVisible (empty);
     roll.onSelectionChanged = [this] { updateInspector(); };
+    roll.onMessage = [this] (const juce::String& m) { toast = m; toastTime = 3.5f; repaint(); };
 
     for (auto* b : { (juce::Button*) &openBtn, (juce::Button*) &playBtn, (juce::Button*) &stopBtn, (juce::Button*) &loopBtn,
                      (juce::Button*) &undoBtn, (juce::Button*) &redoBtn, (juce::Button*) &fitBtn, (juce::Button*) &helpBtn })
@@ -1014,6 +1015,8 @@ void SolfaEditor::showHelp()
         "Alt + glisser : réglage fin, au cent près\n"
         "Clic sur une note : l'écouter (le son suit le geste)\n"
         "Double-clic sur une note : la rendre juste (dans la gamme)\n"
+        "C (souris sur la note) ou clic droit : couper la note à cet endroit\n"
+        "Clic droit : recoller avec la note voisine\n"
         "Flèches haut / bas : ±1 demi-ton · Alt : ±10 cents\n"
         "Suppr : remettre la note d'origine\n"
         "Clic sur le clavier : note de piano de référence\n"
@@ -1023,7 +1026,7 @@ void SolfaEditor::showHelp()
         "Cartes « Voix corrigée » / « Notes MIDI » : glisse-les dans ton DAW"), juce::dontSendNotification);
     lab->setFont (sans (14.0f));
     lab->setColour (juce::Label::textColourId, text);
-    lab->setSize (430, 250);
+    lab->setSize (470, 290);
     juce::CallOutBox::launchAsynchronously (std::move (lab), helpBtn.getScreenBounds(), nullptr);
 }
 
@@ -1144,6 +1147,7 @@ bool SolfaEditor::keyPressed (const juce::KeyPress& k)
     if (k.getKeyCode() == 'A' && ! cmd)                        { session.listenEdited = ! session.listenEdited.load(); updateAB(); return true; }
     if (k.getKeyCode() == 'Z' && ! cmd)                        { roll.zoomToRange(); return true; }
     if (k.getKeyCode() == 'F' && ! cmd)                        { roll.fitAll(); return true; }
+    if (k.getKeyCode() == 'C' && ! cmd)                        { roll.cutAtMouse(); return true; }
     return false;
 }
 

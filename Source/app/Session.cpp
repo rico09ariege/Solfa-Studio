@@ -92,6 +92,22 @@ private:
     std::vector<EditValues> oldV, newV;
 };
 
+// Remplace toute la liste de notes (découpe / recollage) — annulable
+class Session::LayoutAction : public juce::UndoableAction
+{
+public:
+    LayoutAction (Session& s, std::vector<Note> before, std::vector<Note> after)
+        : session (s), oldN (std::move (before)), newN (std::move (after)) {}
+
+    bool perform() override { session.setNotesLayout (newN); return true; }
+    bool undo() override { session.setNotesLayout (oldN); return true; }
+    int getSizeInUnits() override { return (int) ((oldN.size() + newN.size()) * sizeof (Note)) + 16; }
+
+private:
+    Session& session;
+    std::vector<Note> oldN, newN;
+};
+
 //==============================================================================
 Session::Session() : juce::Thread ("Solfa worker")
 {
@@ -124,6 +140,11 @@ void Session::setProcessingSampleRate (double sr)
             for (auto& n : notes)
                 if (n.isEdited())
                     pendingEdits.push_back ({ (double) n.start / oldSr, n.shift, n.driftFlatten, n.vibrato, n.transition });
+            if (layoutEdited.load())
+            {
+                pendingLayout.clear();
+                for (auto& n : notes) pendingLayout.push_back ({ (double) n.start / oldSr, (double) n.end / oldSr });
+            }
         }
         juce::String err;
         loadFile (f, err, true);
@@ -299,9 +320,11 @@ void Session::run()
 
         if (renderRequested.exchange (false))
         {
+            renderBusy = true;
             wait (60); // regroupe les petites retouches successives (glisser)
             renderRequested = false;
             doRender();
+            renderBusy = false;
         }
     }
 }
@@ -327,7 +350,10 @@ void Session::loadFromReader (std::unique_ptr<juce::AudioFormatReader> reader, c
         std::lock_guard<std::mutex> l (dataMutex);
         // Nouvel objet du DAW : les retouches de l'ancien ne s'appliquent pas
         if (araSourceId.load() != 0 && araSourceId.load() != sourceId)
+        {
             pendingEdits.clear();
+            pendingLayout.clear();
+        }
         pendingReader = std::move (reader);
         pendingReaderName = name;
         pendingReaderId = sourceId;
@@ -417,6 +443,22 @@ void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, con
 
     {
         std::lock_guard<std::mutex> l (dataMutex);
+        // Découpage fait à la main (notes coupées / recollées) : on le reprend tel quel
+        layoutEdited = false;
+        if (! pendingLayout.empty())
+        {
+            std::vector<Note> rebuilt;
+            const int64_t len = (int64_t) newFrames.size() * as.hopSamples + as.hopSamples;
+            for (const auto& [s0, s1] : pendingLayout)
+            {
+                const auto a = (int64_t) std::llround (s0 * outSr), b = (int64_t) std::llround (s1 * outSr);
+                if (a < 0 || b <= a || a > len) continue;
+                auto n = noteFromFrames (newFrames, as.hopSamples, a, b, Note{});
+                if (n.pitchCenter > 0.0f) rebuilt.push_back (n);
+            }
+            if (! rebuilt.empty()) { newNotes = std::move (rebuilt); layoutEdited = true; }
+            pendingLayout.clear();
+        }
         // Réapplique les éditions sauvegardées (projet DAW ou changement de fréquence)
         for (auto& e : pendingEdits)
         {
@@ -451,6 +493,7 @@ void Session::doLoadReader (std::unique_ptr<juce::AudioFormatReader> reader, con
         }
         frames = std::move (newFrames);
         notes = std::move (newNotes);
+        ++analysisId;
         hop = as.hopSamples;
         currentFile = f;
         original = data;
@@ -993,6 +1036,111 @@ bool Session::renderSourceRange (juce::AudioBuffer<float>& buffer, int startInBu
 }
 
 //==============================================================================
+Note Session::noteFromFrames (const std::vector<PitchFrame>& frames, int hopSamples, int64_t start, int64_t end, const Note& editsFrom)
+{
+    Note n = editsFrom; // retouches (décalage, dérive, vibrato, transition) conservées
+    n.start = start;
+    n.end = end;
+    int f0 = -1, f1 = -1;
+    for (int t = 0; t < (int) frames.size(); ++t)
+    {
+        const int64_t c = frames[(size_t) t].sample;
+        if (c + hopSamples / 2 <= start || c - hopSamples / 2 >= end) continue;
+        if (f0 < 0) f0 = t;
+        f1 = t;
+    }
+    if (f0 < 0) { n.firstFrame = n.lastFrame = 0; n.pitchCenter = 0.0f; return n; }
+    n.firstFrame = f0;
+    n.lastFrame = f1;
+    n.pitchCenter = NoteSegmenter::robustCenter (frames, f0, f1);
+    double lv = 0.0;
+    for (int t = f0; t <= f1; ++t) lv += frames[(size_t) t].rms;
+    n.level = (float) (lv / (f1 - f0 + 1));
+    return n;
+}
+
+void Session::setNotesLayout (std::vector<Note> newNotes)
+{
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        notes = std::move (newNotes);
+    }
+    layoutEdited = true;
+    ++notesVersion;
+    renderRequested = true;
+    notify();
+}
+
+bool Session::splitNote (int index, int64_t at, juce::String& why)
+{
+    if (state.load() != State::ready) { why = juce::String::fromUTF8 ("Analyse en cours."); return false; }
+    std::vector<Note> before;
+    std::vector<PitchFrame> fr;
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        before = notes;
+        fr = frames;
+    }
+    if (index < 0 || index >= (int) before.size()) { why = "Note introuvable."; return false; }
+    const auto& n = before[(size_t) index];
+    const double sr = sampleRate.load();
+    const auto minLen = (int64_t) (0.04 * sr); // 40 ms : en dessous, la note n'a plus de sens
+    if (at - n.start < minLen || n.end - at < minLen)
+    {
+        why = juce::String::fromUTF8 ("Trop près du bord de la note pour couper (40 ms minimum de chaque côté).");
+        return false;
+    }
+    auto a = noteFromFrames (fr, hop, n.start, at, n);
+    auto b = noteFromFrames (fr, hop, at, n.end, n);
+    if (a.pitchCenter <= 0.0f || b.pitchCenter <= 0.0f)
+    {
+        why = juce::String::fromUTF8 ("Pas de hauteur chantée d'un côté de la coupe.");
+        return false;
+    }
+    // La partie B garde exactement la même hauteur corrigée qu'avant la coupe :
+    // même décalage, donc rien ne bouge à l'écoute.
+    auto after = before;
+    after[(size_t) index] = a;
+    after.insert (after.begin() + index + 1, b);
+    undo.beginNewTransaction (juce::String::fromUTF8 ("Couper la note"));
+    undo.perform (new LayoutAction (*this, std::move (before), std::move (after)));
+    return true;
+}
+
+bool Session::mergeWithNext (int index, juce::String& why)
+{
+    if (state.load() != State::ready) { why = juce::String::fromUTF8 ("Analyse en cours."); return false; }
+    std::vector<Note> before;
+    std::vector<PitchFrame> fr;
+    {
+        std::lock_guard<std::mutex> l (dataMutex);
+        before = notes;
+        fr = frames;
+    }
+    if (index < 0 || index + 1 >= (int) before.size()) { why = juce::String::fromUTF8 ("Pas de note suivante à recoller."); return false; }
+    const auto& a = before[(size_t) index];
+    const auto& b = before[(size_t) index + 1];
+    if ((double) (b.start - a.end) / sampleRate.load() > 0.12)
+    {
+        why = juce::String::fromUTF8 ("Les deux notes sont séparées par un silence : rien à recoller.");
+        return false;
+    }
+    // La note recollée prend les retouches de la plus longue des deux
+    const Note& ref = (a.end - a.start) >= (b.end - b.start) ? a : b;
+    auto m = noteFromFrames (fr, hop, a.start, b.end, ref);
+    if (m.pitchCenter <= 0.0f) { why = juce::String::fromUTF8 ("Impossible de recoller ces notes."); return false; }
+    // la hauteur corrigée de la plus longue est gardée
+    m.shift = juce::jlimit (-kMaxShift, kMaxShift, ref.editedPitch() - m.pitchCenter);
+    if (! ref.isEdited()) m.shift = 0.0f;
+    auto after = before;
+    after[(size_t) index] = m;
+    after.erase (after.begin() + index + 1);
+    undo.beginNewTransaction (juce::String::fromUTF8 ("Recoller les notes"));
+    undo.perform (new LayoutAction (*this, std::move (before), std::move (after)));
+    return true;
+}
+
+//==============================================================================
 bool Session::exportTo (const juce::File& dest, const juce::String& format, juce::String& err, bool selectionOnly)
 {
     std::shared_ptr<const AudioData> d;
@@ -1135,6 +1283,18 @@ juce::ValueTree Session::toState() const
         t.setProperty ("voicePan" + juce::String (k), voicePan[(size_t) k].load(), nullptr);
     }
     const double sr = sampleRate.load();
+    if (layoutEdited.load())
+    {
+        juce::ValueTree lay ("LAYOUT");
+        for (auto& n : notes)
+        {
+            juce::ValueTree nn ("NOTE");
+            nn.setProperty ("s", (double) n.start / sr, nullptr);
+            nn.setProperty ("e", (double) n.end / sr, nullptr);
+            lay.appendChild (nn, nullptr);
+        }
+        t.appendChild (lay, nullptr);
+    }
     for (auto& n : notes)
     {
         if (! n.isEdited()) continue;
@@ -1157,6 +1317,19 @@ void Session::restoreState (const juce::ValueTree& t)
     {
         std::lock_guard<std::mutex> l (dataMutex);
         pendingEdits.clear();
+        pendingLayout.clear();
+        const auto lay = t.getChildWithName ("LAYOUT");
+        double last = -1.0;
+        for (const auto& nn : lay)
+        {
+            if (! nn.hasType ("NOTE") || pendingLayout.size() >= 100000) break;
+            const double s0 = (double) nn.getProperty ("s", -1.0), s1 = (double) nn.getProperty ("e", -1.0);
+            // valeurs vérifiées : finies, dans l'ordre, sans chevauchement, durée raisonnable
+            if (! std::isfinite (s0) || ! std::isfinite (s1) || s0 < 0.0 || s1 <= s0 || s1 > kMaxSeconds || s0 < last - 1.0e-6)
+            { pendingLayout.clear(); break; }
+            pendingLayout.push_back ({ s0, s1 });
+            last = s1;
+        }
         for (const auto& e : t)
         {
             if (! e.hasType ("EDIT") || pendingEdits.size() > 100000) continue;

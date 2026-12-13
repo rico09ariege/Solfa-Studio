@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(SolfaStudio VERSION 0.4.0 LANGUAGES C CXX)
+project(SolfaStudio VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -145,5 +145,15 @@ if(SOLFA_BUILD_PLUGIN)
         target_include_directories(solfa_host_test PRIVATE Source/app)
         target_link_libraries(solfa_host_test PRIVATE SolfaStudio solfa_core juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp)
         target_compile_definitions(solfa_host_test PRIVATE $<TARGET_PROPERTY:SolfaStudio,COMPILE_DEFINITIONS>)
+
+        # Test d'intégration : couper / recoller des notes, rendu, sauvegarde, annulation
+        add_executable(solfa_edit_test Tests/EditTest.cpp)
+        if(SOLFA_ARA)
+            target_sources(solfa_edit_test PRIVATE Tests/AraLink.cpp)
+            target_link_libraries(solfa_edit_test PRIVATE juce_ara_sdk)
+        endif()
+        target_include_directories(solfa_edit_test PRIVATE Source/app)
+        target_link_libraries(solfa_edit_test PRIVATE SolfaStudio solfa_core juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp)
+        target_compile_definitions(solfa_edit_test PRIVATE $<TARGET_PROPERTY:SolfaStudio,COMPILE_DEFINITIONS>)
     endif()
 endif()

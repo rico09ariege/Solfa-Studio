@@ -71,8 +71,12 @@ void PianoRoll::refresh()
     version = v;
 
     auto fresh = session.getNotes();
-    const bool newAnalysis = fresh.size() != notes.size()
-                             || (! fresh.empty() && ! notes.empty() && fresh.front().start != notes.front().start);
+    const bool newAnalysis = session.getAnalysisId() != seenAnalysis;
+    seenAnalysis = session.getAnalysisId();
+    const bool relayout = ! newAnalysis && fresh.size() != notes.size(); // coupe / recollage / annulation
+    std::vector<float> oldAnim = animPitch, oldAppear = appear;
+    std::vector<int64_t> oldStarts;
+    for (auto& n : notes) oldStarts.push_back (n.start);
     notes = std::move (fresh);
     frames = session.getFrames();
     maxLevel = 1.0e-6f;
@@ -99,7 +103,93 @@ void PianoRoll::refresh()
         if (onSelectionChanged) onSelectionChanged();
         if (N > 0) fitAll (false);
     }
+    else if (relayout)
+    {
+        // Même prise, notes coupées ou recollées : on garde la vue et les animations
+        // des notes qui n'ont pas bougé, les nouvelles parties apparaissent sur place.
+        animPitch.assign (N, 0.0f);
+        appear.assign (N, 1.0f);
+        selGlow.assign (N, 0.0f);
+        hoverGlow.assign (N, 0.0f);
+        animFlatten.assign (N, 0.0f);
+        for (size_t i = 0; i < N; ++i)
+        {
+            animPitch[i] = notes[i].editedPitch();
+            for (size_t j = 0; j < oldStarts.size(); ++j)
+                if (oldStarts[j] == notes[i].start && j < oldAnim.size()) { animPitch[i] = oldAnim[j]; break; }
+        }
+        selection.clear();
+        if (hasPendingSelection)
+            for (int i : pendingSelection) if (i >= 0 && i < (int) N) selection.insert (i);
+        hasPendingSelection = false;
+        hover = -1;
+        if (onSelectionChanged) onSelectionChanged();
+    }
+    // une sélection qui pointerait hors de la liste (annulation…) est nettoyée
+    for (auto it = selection.begin(); it != selection.end();)
+        it = (*it >= (int) N) ? selection.erase (it) : std::next (it);
     repaint();
+}
+
+void PianoRoll::cutNoteAt (int index, float x)
+{
+    if (index < 0 || index >= (int) notes.size()) return;
+    const auto at = (int64_t) std::llround (xToSeconds (x) * session.getSampleRate());
+    juce::String why;
+    pendingSelection = { index + 1 }; // on sélectionne la fin, celle qu'on veut souvent retoucher
+    hasPendingSelection = true;
+    if (! session.splitNote (index, at, why))
+    {
+        hasPendingSelection = false;
+        if (onMessage) onMessage (why);
+        return;
+    }
+    if (onMessage) onMessage (juce::String::fromUTF8 ("Note coupée en deux · Ctrl+Z pour annuler"));
+}
+
+void PianoRoll::mergeNotes (int first)
+{
+    juce::String why;
+    pendingSelection = { first };
+    hasPendingSelection = true;
+    if (! session.mergeWithNext (first, why))
+    {
+        hasPendingSelection = false;
+        if (onMessage) onMessage (why);
+        return;
+    }
+    if (onMessage) onMessage (juce::String::fromUTF8 ("Notes recollées · Ctrl+Z pour annuler"));
+}
+
+void PianoRoll::cutAtMouse()
+{
+    const auto p = getMouseXYRelative().toFloat();
+    const int h = hitNote (p);
+    if (h < 0)
+    {
+        if (onMessage) onMessage (juce::String::fromUTF8 ("Place la souris sur une note, à l'endroit où couper, puis appuie sur C."));
+        return;
+    }
+    cutNoteAt (h, p.x);
+}
+
+void PianoRoll::showNoteMenu (int index, float x)
+{
+    juce::PopupMenu m;
+    m.addSectionHeader (juce::String::fromUTF8 ("Note"));
+    m.addItem (1, juce::String::fromUTF8 ("Couper la note ici (C)"));
+    m.addItem (2, juce::String::fromUTF8 ("Recoller avec la note suivante"), index + 1 < (int) notes.size());
+    m.addItem (3, juce::String::fromUTF8 ("Recoller avec la note précédente"), index > 0);
+    juce::Component::SafePointer<PianoRoll> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this)
+                                               .withTargetScreenArea ({ getScreenX() + (int) x, getMouseXYRelative().y + getScreenY(), 1, 1 }),
+                     [safe, index, x] (int r)
+                     {
+                         if (safe == nullptr) return;
+                         if (r == 1) safe->cutNoteAt (index, x);
+                         else if (r == 2) safe->mergeNotes (index);
+                         else if (r == 3) safe->mergeNotes (index - 1);
+                     });
 }
 
 void PianoRoll::tick (float dt)
@@ -681,6 +771,14 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     }
 
     const int h = hitNote (e.position);
+    if (h >= 0 && e.mods.isPopupMenu())
+    {
+        if (! selection.count (h)) { selection = { h }; if (onSelectionChanged) onSelectionChanged(); }
+        drag = Drag::none;
+        showNoteMenu (h, e.position.x);
+        repaint();
+        return;
+    }
     if (h >= 0)
     {
         session.startNotePreview (h, notes[(size_t) h].shift); // on entend la note tout de suite
