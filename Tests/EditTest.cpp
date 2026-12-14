@@ -6,6 +6,8 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "Shortcuts.h"
+#include <thread>
+#include <mutex>
 #include "PitchAnalyzer.h"
 #include "NoteSegmenter.h"
 #include <cmath>
@@ -509,6 +511,113 @@ int main()
         const auto after = roll.devPoint (1.0, 60.0f);
         check (std::abs (after.x - before.x) > 60.0f || std::abs (after.y - before.y) > 30.0f, "Alt + glisser : déplace la vue");
         check (roll.getSelection() == selBefore, "Alt + glisser : la sélection ne change pas");
+    }
+
+    // 12 bis. Curseur de lecture calé sur le son (faux moteur audio : un bloc de 480 toutes les 10 ms)
+    {
+        PianoRoll roll (s);
+        roll.setSize (1000, 460);
+        for (int k = 0; k < 30; ++k) { roll.refresh(); roll.tick (1.0f / 60.0f); }
+        const int N = 480;
+        std::atomic<bool> stop { false };
+        std::mutex refLock;            // la référence (position, heure) est lue d'un bloc
+        int64_t lastEnd = 0;
+        double lastT = 0.0;
+        s.loop = true;
+        s.playhead = 0;
+        s.playing = true;
+        std::thread audio ([&]
+        {
+            juce::AudioBuffer<float> blk (2, N);
+            auto next = juce::Time::getMillisecondCounterHiRes();
+            while (! stop.load())
+            {
+                // référence indépendante : position et heure notées par le « moteur » avant le calcul du bloc
+                const int64_t startPos = s.playhead.load();
+                const double tStart = juce::Time::getMillisecondCounterHiRes();
+                s.renderPlayback (blk, N);
+                {
+                    std::lock_guard<std::mutex> l (refLock);
+                    lastT = tStart;
+                    lastEnd = startPos + N;
+                }
+                next += 1000.0 * N / sr;
+                const double wait = next - juce::Time::getMillisecondCounterHiRes();
+                if (wait > 0) juce::Thread::sleep ((int) wait);
+            }
+        });
+        double maxErr = 0.0, prev = -1.0, oldErr = 0.0, oldT = 0.0;
+        int64_t oldPh = -1;
+        int backwards = 0, samples = 0;
+        juce::Thread::sleep (100);
+        for (int f = 0; f < 90; ++f)
+        {
+            juce::Thread::sleep (16);
+            roll.tick (1.0f / 60.0f);
+            const double shown = roll.devPlayhead();
+            // position réellement en train de sortir : début du dernier bloc + temps écoulé depuis son départ
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            double heard;
+            {
+                std::lock_guard<std::mutex> l (refLock);
+                heard = (double) (lastEnd - N) / sr + (now - lastT) * 0.001;
+            }
+            // ancienne méthode (v0.9) pour comparer : repartir de l'instant où l'écran voit la nouvelle position
+            const int64_t ph = s.playhead.load();
+            if (ph != oldPh) { oldPh = ph; oldT = now * 0.001; }
+            const double oldShown = (double) oldPh / sr + std::min (now * 0.001 - oldT, 0.12);
+            if (heard > 0.05 && std::abs (shown - heard) < 1.0)
+            {
+                maxErr = std::max (maxErr, std::abs (shown - heard));
+                oldErr = std::max (oldErr, std::abs (oldShown - heard));
+                ++samples;
+            }
+            if (prev >= 0.0 && shown < prev - 1.0e-4 && prev - shown < 0.5) ++backwards; // (un retour en boucle est permis)
+            prev = shown;
+        }
+        stop = true;
+        audio.join();
+        s.playing = false;
+        s.loop = false;
+        std::printf ("  curseur : écart maximal %.1f ms sur %d images (ancienne méthode : %.1f ms, sans compter le temps de dessin)\n", maxErr * 1000.0, samples, oldErr * 1000.0);
+        check (samples > 50 && maxErr < 0.012, "curseur de lecture : moins de 12 ms d'écart avec le son");
+        check (backwards == 0, "curseur de lecture : ne recule jamais (pas de tremblement)");
+    }
+
+    // Mesure : durée d'un dessin complet du piano-roll (même moteur de dessin logiciel que sous Windows)
+    if (juce::SystemStats::getEnvironmentVariable ("SOLFA_PAINT_BENCH", {}).isNotEmpty())
+    {
+        Session sb;
+        sb.setProcessingSampleRate (48000.0);
+        const juce::File bf (juce::SystemStats::getEnvironmentVariable ("SOLFA_PAINT_BENCH", {}));
+        juce::String e2;
+        if (bf.existsAsFile()) { sb.loadFile (bf, e2); waitReady (sb); }
+        Session& sx = bf.existsAsFile() ? sb : s;
+        std::printf ("  banc d'essai : %d notes\n", (int) sx.getNotes().size());
+        PianoRoll roll (sx);
+        roll.setSize (1600, 960);
+        for (int k = 0; k < 90; ++k) { roll.refresh(); roll.tick (1.0f / 60.0f); }
+        roll.fitAll (false);
+        const bool quick = juce::SystemStats::getEnvironmentVariable ("SOLFA_PAINT_QUICK", {}).isNotEmpty();
+        for (int m : quick ? std::vector<int> { 0 } : std::vector<int> { 1, 2, 0, 1, 2, 0 }) // 2 passages : le 1er échauffe les caches
+        {
+            roll.setMode (m);
+            for (int k = 0; k < 60; ++k) roll.tick (1.0f / 60.0f);
+            juce::Image img (juce::Image::ARGB, 1600, 960, true);
+            auto t0 = juce::Time::getMillisecondCounterHiRes();
+            for (int k = 0; k < 20; ++k) { juce::Graphics g (img); roll.paintEntireComponent (g, true); }
+            const double full = (juce::Time::getMillisecondCounterHiRes() - t0) / 20.0;
+            // pendant la lecture : seule la bande du curseur (19 px) est redessinée
+            t0 = juce::Time::getMillisecondCounterHiRes();
+            for (int k = 0; k < 20; ++k)
+            {
+                juce::Graphics g (img);
+                g.reduceClipRegion (700 + k * 3, 0, 19, 960);
+                roll.paintEntireComponent (g, true);
+            }
+            const double strip = (juce::Time::getMillisecondCounterHiRes() - t0) / 20.0;
+            std::printf ("  dessin du piano-roll (mode %d) : tout %.1f ms · bande du curseur %.2f ms\n", m, full, strip);
+        }
     }
 
     // 13. Fenêtre : les quatre modes de travail

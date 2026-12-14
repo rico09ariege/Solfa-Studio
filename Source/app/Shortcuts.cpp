@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "Shortcuts.h"
 
+#include <cmath>
+
 namespace solfa
 {
 
@@ -154,6 +156,20 @@ void Shortcuts::load()
     for (int i = 0; i < numActions; ++i)
         for (int j = i + 1; j < numActions; ++j)
             if (same (keys[(size_t) i], keys[(size_t) j])) keys[(size_t) j] = {};
+}
+
+double Shortcuts::getPref (const juce::String& name, double def) const
+{
+    if (props == nullptr || ! props->containsKey ("pref." + name)) return def;
+    const double v = props->getValue ("pref." + name).substring (0, 32).getDoubleValue();
+    return std::isfinite (v) ? v : def;
+}
+
+void Shortcuts::setPref (const juce::String& name, double value)
+{
+    if (props == nullptr || ! std::isfinite (value)) return;
+    props->setValue ("pref." + name, value);
+    props->saveIfNeeded();
 }
 
 void Shortcuts::save()

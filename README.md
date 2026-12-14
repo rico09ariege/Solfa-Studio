@@ -10,7 +10,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.9
+## Ce que fait la version 0.9.1
 
 - **Quatre modes de travail** (nouveau en 0.7), en haut de la fenêtre ou avec les touches **1 à 4** :
   - **Éditeur** (orange) : justesse et expression de la voix ;
@@ -19,6 +19,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
   - **Réglages** : tonalité, export, dossier de Solfa, gestes et raccourcis.
 
   Chaque mode a sa couleur (pastille, boutons, curseurs, barre d'état) et sa carte « Envoyer vers le DAW ». Le mode choisi est enregistré avec le projet.
+- **Corrigé en 0.9.1 : curseur de lecture en retard.** Pendant la lecture, Solfa ne redessine plus que la bande du curseur (0,3 à 0,8 ms au lieu de 80 à 130 ms sur un morceau de 2 min 40 en plein écran), le curseur est calé sur l'instant exact où chaque bloc de son part vers la carte son, et le dessin complet est 4 à 6 fois plus rapide (courbe de la voix en cache). Si ta carte son ou un casque Bluetooth ajoute du retard, règle **Réglages → Curseur de lecture**.
 - **Nouveau en 0.9** :
   - **Sélection par rectangle** : clic-glisser dans le vide sélectionne plusieurs notes, dans les trois modes (Maj pour ajouter). En mode Chœur, les notes choisies se déplacent ensemble (une seule annulation) et Suppr les libère. Pour déplacer la vue : **Alt + glisser**, le bouton du milieu, ou la molette ;
   - **Écouter le MIDI** (mode Audio → MIDI) : un petit synthé intégré joue tes notes MIDI pendant la lecture, au choix **Piano, Basse** (une octave plus bas), **Violon** ou **Synthé**, en **notes courtes** (0,15 s, pour entendre le rythme) ou **longues**, avec ou sans la voix, et avec son volume. Synthèse calculée sur ton ordinateur, sans aucun fichier de sons à installer.

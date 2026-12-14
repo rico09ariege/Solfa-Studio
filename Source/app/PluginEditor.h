@@ -74,6 +74,7 @@ public:
     void resized() override;
     juce::TextButton folderBtn { juce::String::fromUTF8 ("Ouvrir le dossier") };
     juce::TextButton helpOpenBtn { juce::String::fromUTF8 ("Modifier les raccourcis") };
+    juce::Slider offsetSlider;            // décalage du curseur de lecture (ms)
     juce::Component* keyCtl = nullptr;    // menu de tonalité (prêté par l'éditeur)
     juce::Component* exportCtl = nullptr; // bouton d'export
     juce::String modeText, keyText;

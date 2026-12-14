@@ -237,10 +237,29 @@ void PianoRoll::tick (float dt)
     }
 
     // ---- Tête de lecture et défilement automatique ------------------------
-    const auto ph = session.playhead.load();
-    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-    if (ph != lastPlayhead) { lastPlayhead = ph; lastPlayheadTime = now; }
-    const bool running = now - lastPlayheadTime < 0.25;
+    // La position vient du moteur audio avec l'instant exact où le bloc est parti vers la
+    // carte son : on avance à partir de cet instant (et non de celui où l'écran le remarque),
+    // en retirant l'avance du bloc, plus le réglage « décalage du curseur ».
+    int64_t ph = 0;
+    int phBlock = 0;
+    double phStamp = 0.0;
+    session.readPlayhead (ph, phBlock, phStamp);
+    const double sr = std::max (1.0, session.getSampleRate());
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    const double since = (nowMs - phStamp) * 0.001;
+    const bool running = phStamp > 0.0 && since >= 0.0 && since < 0.25;
+    {
+        double t = (double) ph / sr;
+        if (running)
+        {
+            t += since - (double) phBlock / sr + session.cursorOffsetMs.load() * 0.001;
+            // petites irrégularités d'arrivée des blocs : on ne recule jamais de quelques millisecondes
+            if (ph == lastPlayhead || (t < shownPlayhead && shownPlayhead - t < 0.04)) t = std::max (t, shownPlayhead);
+        }
+        lastPlayhead = ph;
+        shownPlayhead = std::max (0.0, t);
+    }
+    bool playheadMoved = false;
     if (running && drag == Drag::none)
     {
         const double t = visualPlayheadSeconds();
@@ -250,9 +269,11 @@ void PianoRoll::tick (float dt)
             View v = target;
             v.start = t - visible * 0.12;
             setTarget (v, false);
+            moving = true;
         }
-        moving = true;
+        playheadMoved = true;
     }
+    if (! running && std::abs (secondsToX (shownPlayhead) - lastPlayheadX) > 0.5f) playheadMoved = true; // déplacé à l'arrêt
 
     // ---- Chœur : les fantômes glissent vers leurs nouvelles hauteurs -------
     if (session.getChoirLinesVersion() != seenChoirLines)
@@ -302,6 +323,14 @@ void PianoRoll::tick (float dt)
 
     if (moving)
         repaint();
+    else if (playheadMoved)
+    {
+        // Seul le curseur bouge : on ne redessine que sa bande (ancienne et nouvelle position)
+        const float nx = secondsToX (shownPlayhead);
+        auto strip = [&] (float x) { return juce::Rectangle<int> ((int) std::floor (x) - 9, 0, 19, getHeight()); };
+        if (lastPlayheadX >= 0.0f) repaint (strip (lastPlayheadX));
+        repaint (strip (nx));
+    }
 }
 
 void PianoRoll::setMode (int m)
@@ -429,12 +458,7 @@ void PianoRoll::showChoirMenu (GhostHit h)
 
 double PianoRoll::visualPlayheadSeconds() const
 {
-    const double sr = session.getSampleRate();
-    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
-    const double since = now - lastPlayheadTime;
-    // Entre deux blocs audio, on extrapole pour un mouvement parfaitement fluide
-    const double extra = since < 0.25 ? std::min (since, 0.12) : 0.0;
-    return (double) lastPlayhead / sr + extra;
+    return shownPlayhead;
 }
 
 void PianoRoll::fitAll (bool animate)
@@ -688,7 +712,8 @@ void PianoRoll::drawMidi (juce::Graphics& g, juce::Rectangle<float> area)
         const bool sel = midiSel.count (i) > 0, hov = i == midiHover;
         juce::Path p;
         p.addRoundedRectangle (r, 3.0f);
-        juce::DropShadow (cyan.withAlpha ((sel ? 0.7f : 0.40f) * ap), sel ? 16 : 12, {}).drawForPath (g, p);
+        g.setColour (cyan.withAlpha ((sel ? 0.28f : 0.14f) * ap)); // halo (sans flou : bien plus rapide)
+        g.fillRoundedRectangle (r.expanded (sel ? 4.0f : 3.0f), 5.0f);
         g.setColour (cyan.withAlpha ((sel ? 1.0f : (hov ? 0.92f : 0.82f)) * ap));
         g.fillPath (p);
         g.setColour ((sel ? text : cyan.brighter (0.4f)).withAlpha (ap));
@@ -978,6 +1003,30 @@ void PianoRoll::midiMouseUp()
     midiChanged = false;
 }
 
+void PianoRoll::updateCurveCache()
+{
+    const bool edited = session.listenEdited.load();
+    const uint64_t key = ((uint64_t) version << 2) ^ (edited ? 1u : 0u) ^ ((uint64_t) frames.size() << 32) ^ ((uint64_t) notes.size() << 48);
+    if (key == curveKey && curveCache.size() == notes.size()) return;
+    curveKey = key;
+    const double sr = std::max (1.0, session.getSampleRate());
+    curveCache.assign (notes.size(), {});
+    for (int i = 0; i < (int) notes.size(); ++i)
+    {
+        const auto& n = notes[(size_t) i];
+        auto& pts = curveCache[(size_t) i];
+        for (int f = n.firstFrame; f <= n.lastFrame && f < (int) frames.size(); ++f)
+        {
+            const auto& fr = frames[(size_t) f];
+            if (! fr.voiced) { pts.push_back ({ (float) ((double) fr.sample / sr), std::numeric_limits<float>::quiet_NaN() }); continue; }
+            float pm = fr.midi - n.pitchCenter;
+            if (edited)
+                pm += Renderer::expressionOffset (notes, i, frames, fr.sample, sr); // dérive, vibrato, transition
+            pts.push_back ({ (float) ((double) fr.sample / sr), pm });
+        }
+    }
+}
+
 void PianoRoll::resized()
 {
     target = clamped (target);
@@ -1031,8 +1080,11 @@ void PianoRoll::paint (juce::Graphics& g)
     g.saveState();
     g.reduceClipRegion (area.toNearestInt());
 
+    // Zone réellement à redessiner (pendant la lecture : juste la bande du curseur)
+    const auto vis = area.getIntersection (g.getClipBounds().toFloat().expanded (2.0f));
+
     // Voix du chœur : sous la voix en éditeur, au-dessus en mode chœur (on travaille dessus)
-    if (rollMode != 1) drawGhosts (g, area);
+    if (rollMode != 1) drawGhosts (g, vis);
 
     // ---- Voix principale (notes + courbe), atténuée hors du mode éditeur ---
     const bool dimLead = leadAmt < 0.995f;
@@ -1042,8 +1094,8 @@ void PianoRoll::paint (juce::Graphics& g)
     {
         const auto& n = notes[(size_t) i];
         auto b = blobBounds (i);
-        if (b.getRight() < area.getX() - 20.0f || b.getX() > area.getRight() + 20.0f)
-            continue;
+        if (b.getRight() < vis.getX() - 20.0f || b.getX() > vis.getRight() + 20.0f)
+            continue; // hors de la zone à redessiner
         const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
         if (ap <= 0.0f) continue;
         const float sg = (size_t) i < selGlow.size() ? selGlow[(size_t) i] : 0.0f;
@@ -1098,25 +1150,29 @@ void PianoRoll::paint (juce::Graphics& g)
     }
 
     // ---- Courbe de la voix (suit le déplacement animé de chaque note) -----
-    for (int i = 0; i < (int) notes.size(); ++i)
+    // points en cache ; seule la partie visible est tracée
+    updateCurveCache();
+    const float tVis0 = (float) xToSeconds (vis.getX() - 8.0f), tVis1 = (float) xToSeconds (vis.getRight() + 8.0f);
+    for (int i = 0; i < (int) notes.size() && i < (int) curveCache.size(); ++i)
     {
         const auto& n = notes[(size_t) i];
+        const auto& pts = curveCache[(size_t) i];
+        if (pts.empty() || pts.back().t < tVis0 || pts.front().t > tVis1) continue;
         const float ap = (size_t) i < appear.size() ? easeOut (appear[(size_t) i]) : 1.0f;
         if (ap <= 0.0f) continue;
-        const float offset = ((size_t) i < animPitch.size() ? animPitch[(size_t) i] : n.editedPitch()) - n.pitchCenter;
+        const float base = (size_t) i < animPitch.size() ? animPitch[(size_t) i] : n.editedPitch();
+        auto it = std::lower_bound (pts.begin(), pts.end(), tVis0, [] (const CurvePt& p, float t) { return p.t < t; });
+        if (it != pts.begin()) --it;
         juce::Path curve;
         bool started = false;
-        for (int f = n.firstFrame; f <= n.lastFrame && f < (int) frames.size(); ++f)
+        float lastX = -1.0e9f;
+        for (; it != pts.end(); ++it)
         {
-            const auto& fr = frames[(size_t) f];
-            if (! fr.voiced) { started = false; continue; }
-            const float x = secondsToX ((double) fr.sample / sr);
-            float pm = fr.midi + offset;
-            if (session.listenEdited.load())
-                pm += Renderer::expressionOffset (notes, i, frames, fr.sample, sr); // dérive, vibrato, transition
-            const float y = pitchToY (pm);
-            if (! started) { curve.startNewSubPath (x, y); started = true; }
-            else curve.lineTo (x, y);
+            if (std::isnan (it->pm)) { started = false; continue; }
+            const float x = secondsToX ((double) it->t), y = pitchToY (base + it->pm);
+            if (! started) { curve.startNewSubPath (x, y); started = true; lastX = x; }
+            else if (x - lastX >= 0.75f || it + 1 == pts.end()) { curve.lineTo (x, y); lastX = x; } // ~1 point par pixel suffit à l'œil
+            if (it->t > tVis1) break;
         }
         g.setColour (accent2.withAlpha (0.16f * ap));
         g.strokePath (curve, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
@@ -1144,8 +1200,8 @@ void PianoRoll::paint (juce::Graphics& g)
     }
 
     if (dimLead) g.endTransparencyLayer();
-    if (rollMode == 1) drawGhosts (g, area);
-    drawMidi (g, area);
+    if (rollMode == 1) drawGhosts (g, vis);
+    drawMidi (g, vis);
     if (drag == Drag::lasso && ! lassoRect.isEmpty())
     {
         // rectangle de sélection, de la couleur du mode
@@ -1189,6 +1245,7 @@ void PianoRoll::paint (juce::Graphics& g)
 
     // ---- Tête de lecture -------------------------------------------------
     const float px = secondsToX (visualPlayheadSeconds());
+    lastPlayheadX = px;
     g.setColour (text.withAlpha (0.12f));
     g.fillRect (px - 2.5f, area.getY(), 5.0f, area.getHeight());
     g.setColour (text.withAlpha (0.92f));

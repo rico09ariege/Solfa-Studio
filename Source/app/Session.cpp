@@ -1106,7 +1106,8 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
         }
         ++pos;
     }
-    playhead = pos;
+    if (playing.load()) notePlayhead (pos, numSamples);
+    else { playhead = pos; playheadStamp = 0.0; } // fin de lecture : le curseur s'arrête net
     return true;
 }
 
@@ -1275,7 +1276,7 @@ void Session::finishCapture()
 
 void Session::renderHostPlayback (juce::AudioBuffer<float>& buffer, int numSamples, int64_t hostPos) noexcept
 {
-    playhead = hostPos + numSamples;
+    notePlayhead (hostPos + numSamples, numSamples);
     const juce::SpinLock::ScopedTryLockType sl (playLock);
     if (! sl.isLocked())
         return;
@@ -1345,7 +1346,7 @@ bool Session::renderSourceRange (juce::AudioBuffer<float>& buffer, int startInBu
             buffer.setSample (c, startInBuffer + i, v);
         }
     }
-    playhead = sourceStart + numSamples;
+    notePlayhead (sourceStart + numSamples, numSamples);
     return true;
 }
 

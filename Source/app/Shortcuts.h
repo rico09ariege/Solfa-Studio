@@ -54,6 +54,10 @@ public:
 
     void save();
 
+    /** Autres préférences de l'utilisateur rangées dans le même fichier (valeurs bornées par l'appelant). */
+    double getPref (const juce::String& name, double def) const;
+    void setPref (const juce::String& name, double value);
+
 private:
     void load();
     std::array<juce::KeyPress, numActions> keys;

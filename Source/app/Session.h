@@ -92,7 +92,33 @@ public:
     std::atomic<bool> playing { false };
     std::atomic<bool> loop { true };
     std::atomic<bool> listenEdited { true }; // Avant / Après
-    std::atomic<int> uiMode { 0 };          // mode de travail affiché (0 éditeur, 1 chœur, 2 MIDI, 3 réglages)
+    std::atomic<int> uiMode { 0 };
+    /** Instant (ms, horloge haute précision) où le moteur audio a avancé la tête de lecture,
+        et taille du bloc : l'affichage avance à partir de cet instant exact. 0 = à l'arrêt. */
+    std::atomic<double> playheadStamp { 0.0 };
+    std::atomic<int> playheadBlock { 0 };
+    /** Décalage du curseur réglé par l'utilisateur (ms, −500..+500) : compense la latence de sa carte son. */
+    std::atomic<double> cursorOffsetMs { 0.0 };
+    /** Appelé par le moteur audio après chaque bloc joué (sans verrou). */
+    void notePlayhead (int64_t pos, int blockSize) noexcept
+    {
+        playheadSeq.fetch_add (1); // impair : écriture en cours
+        playhead = pos;
+        playheadBlock = blockSize;
+        playheadStamp = juce::Time::getMillisecondCounterHiRes();
+        playheadSeq.fetch_add (1); // pair : cohérent
+    }
+    /** Lecture cohérente (position, taille du bloc, instant) : jamais une position neuve avec un instant ancien. */
+    void readPlayhead (int64_t& pos, int& block, double& stamp) const noexcept
+    {
+        for (int tries = 0; tries < 64; ++tries)
+        {
+            const auto a = playheadSeq.load();
+            pos = playhead.load(); block = playheadBlock.load(); stamp = playheadStamp.load();
+            if ((a & 1u) == 0 && a == playheadSeq.load()) return;
+        }
+    }
+    std::atomic<uint32_t> playheadSeq { 0 };          // mode de travail affiché (0 éditeur, 1 chœur, 2 MIDI, 3 réglages)
     std::atomic<int64_t> playhead { 0 };
 
     // ---- Capture de la piste depuis le DAW (mode plugin) -------------------

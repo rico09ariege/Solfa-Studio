@@ -61,6 +61,7 @@ public:
    #if SOLFA_DEV_HOOKS // pour les tests d'intégration (gestes simulés)
     juce::Point<float> devPoint (double seconds, float pitch) const { return { secondsToX (seconds), pitchToY (pitch) }; }
     std::vector<Session::MidiNote> devMidi() const { return midi; }
+    double devPlayhead() const { return visualPlayheadSeconds(); }
    #endif
 
     void paint (juce::Graphics&) override;
@@ -171,6 +172,14 @@ private:
     // Tête de lecture lissée
     int64_t lastPlayhead = 0;
     double lastPlayheadTime = 0.0;
+    double shownPlayhead = 0.0;       // position affichée (s), calculée une fois par image
+    float lastPlayheadX = -1.0f;       // pour ne redessiner que la bande du curseur
+    // Courbe de la voix mise en cache (temps, hauteur sans le décalage animé) : recalculée
+    // seulement quand les notes changent, pas à chaque image
+    struct CurvePt { float t, pm; };
+    std::vector<std::vector<CurvePt>> curveCache;
+    uint64_t curveKey = ~0ull;
+    void updateCurveCache();
 
     // Interaction
     std::set<int> selection;

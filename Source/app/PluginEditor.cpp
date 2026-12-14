@@ -551,6 +551,12 @@ SettingsPage::SettingsPage (bool isStandalone) : standalone (isStandalone)
         b->setWantsKeyboardFocus (false);
     }
     folderBtn.setTooltip (juce::String::fromUTF8 ("Documents/Solfa Studio : les fichiers glissés vers le DAW et les captures"));
+    addAndMakeVisible (offsetSlider);
+    offsetSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    offsetSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    offsetSlider.setRange (-300.0, 300.0, 5.0);
+    offsetSlider.setDoubleClickReturnValue (true, 0.0);
+    offsetSlider.setTooltip (juce::String::fromUTF8 ("Vers la droite : le curseur passe plus tôt (s'il est en retard sur le son). Vers la gauche : plus tard. Double-clic : 0"));
 }
 
 namespace
@@ -566,8 +572,8 @@ const CardText kCards[6] = {
       "M4 6h16M4 12h10M4 18h6" },
     { "Raccourcis clavier", "Toutes les touches de Solfa sont modifiables. Enregistrés pour toi, dans tous tes projets.",
       "M4 7h16v10H4zM7 10h.01M11 10h.01M15 10h.01M8 14h8" },
-    { "Moteur polyphonique", "Accords de guitare grattés : un modèle intégré, calculé sur ton ordinateur, sans internet.",
-      "M5 4h4v16H5zM10 4h4v16h-4zM15 4h4v16h-4z" },
+    { "Curseur de lecture", "En avance ou en retard sur le son (carte son, casque Bluetooth…) ? Décale-le ici. Réglage gardé pour tous tes projets.",
+      "M12 3v18M8 7l4-4 4 4M5 12h14" },
 };
 }
 
@@ -585,6 +591,7 @@ void SettingsPage::resized()
     if (exportCtl != nullptr) exportCtl->setBounds (slot (1));
     folderBtn.setBounds (slot (2));
     helpOpenBtn.setBounds (slot (4));
+    offsetSlider.setBounds (slot (5).withTrimmedRight (86));
 }
 
 void SettingsPage::paint (juce::Graphics& g)
@@ -614,12 +621,17 @@ void SettingsPage::paint (juce::Graphics& g)
         // Valeur en bas de carte (si pas de bouton)
         juce::String chip;
         if (i == 3) chip = "Markov";
-        if (i == 5) chip = juce::String::fromUTF8 ("À venir");
+        if (i == 5)
+        {
+            const int ms = juce::roundToInt (offsetSlider.getValue());
+            chip = ms == 0 ? juce::String ("0 ms") : (ms > 0 ? "+" : juce::String::fromUTF8 ("−")) + juce::String (std::abs (ms)) + " ms";
+        }
         if (chip.isNotEmpty())
         {
             g.setFont (mono (12.0f));
             const float w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), chip) + 18.0f;
-            auto cr = juce::Rectangle<float> (in.getX(), in.getBottom() - 26.0f, w, 26.0f);
+            auto cr = i == 5 ? juce::Rectangle<float> (in.getRight() - w, in.getBottom() - 30.0f, w, 26.0f)
+                             : juce::Rectangle<float> (in.getX(), in.getBottom() - 26.0f, w, 26.0f);
             g.setColour (panel2);
             g.fillRoundedRectangle (cr, 7.0f);
             g.setColour (line);
@@ -653,6 +665,16 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
         dir.revealToUser();
     };
     settings.helpOpenBtn.onClick = [this] { showShortcuts(); };
+    // Décalage du curseur : préférence de l'utilisateur (dépend de sa carte son, pas du projet)
+    session.cursorOffsetMs = juce::jlimit (-300.0, 300.0, shortcuts.getPref ("cursorOffsetMs", 0.0));
+    settings.offsetSlider.setValue (session.cursorOffsetMs.load(), juce::dontSendNotification);
+    settings.offsetSlider.onValueChange = [this]
+    {
+        const double v = juce::jlimit (-300.0, 300.0, settings.offsetSlider.getValue());
+        session.cursorOffsetMs = v;
+        shortcuts.setPref ("cursorOffsetMs", v);
+        settings.repaint();
+    };
     roll.onMidiChanged = [this] { refreshMidiTools(); };
     addAndMakeVisible (fullBtn);
     fullBtn.setWantsKeyboardFocus (false);
@@ -670,7 +692,7 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     openBtn.onClick = [this] { chooseFile(); };
     empty.openButton.onClick = [this] { chooseFile(); };
     playBtn.onClick = [this] { togglePlay(); };
-    stopBtn.onClick = [this] { session.playing = false; session.playhead = session.voiceStart.load(); roll.repaint(); };
+    stopBtn.onClick = [this] { session.playing = false; session.playheadStamp = 0.0; session.playhead = session.voiceStart.load(); roll.repaint(); };
     loopBtn.onClick = [this] { session.loop = loopBtn.getToggleState(); };
     undoBtn.onClick = [this] { session.getUndoManager().undo(); };
     redoBtn.onClick = [this] { session.getUndoManager().redo(); };
@@ -1762,6 +1784,7 @@ void SolfaEditor::togglePlay()
     if (! session.playing.load() && session.playhead.load() >= session.getLength())
         session.playhead = 0;
     session.playing = ! session.playing.load();
+    if (! session.playing.load()) session.playheadStamp = 0.0; // pause : le curseur s'arrête net
 }
 
 bool SolfaEditor::keyPressed (const juce::KeyPress& k)

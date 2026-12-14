@@ -218,6 +218,7 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         // DAW à l'arrêt : le bouton Lecture de Solfa reste utilisable
         if (! info.getIsPlaying() && session.playing.load() && session.getState() == solfa::Session::State::ready)
             session.renderPlayback (buffer, n);
+        if (! info.getIsPlaying() && ! session.playing.load()) session.playheadStamp = 0.0; // arrêt : pas d'élan du curseur
         session.renderExtras (buffer, n);
         return;
     }
@@ -264,7 +265,10 @@ void SolfaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         return;
     }
     if (hostWasPlaying && ! hostPlaying && hostPos >= 0)
+    {
         session.playhead = hostPos; // à l'arrêt, la tête de lecture reste où le DAW s'est arrêté
+        session.playheadStamp = 0.0;
+    }
     hostWasPlaying = hostPlaying;
 
     // ---- Lecture interne (bouton Lecture de Solfa) --------------------------
