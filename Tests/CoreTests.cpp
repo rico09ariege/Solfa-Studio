@@ -8,6 +8,7 @@
 #include "Scale.h"
 #include "Choir.h"
 #include "Harmonizer.h"
+#include "MidiSynth.h"
 #include "HarmonyExamples.h"
 #include "SegmentationCases.h"
 
@@ -616,6 +617,53 @@ int main()
         const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
         check (big.size() == 4 && big[0].size() == song.size(), "2000 notes harmonisées");
         check (secs < 3.0, "2000 notes × 4 voix en " + std::to_string (secs) + " s (< 3 s)");
+    }
+
+    // ---- Synthé d'écoute MIDI ----------------------------------------------
+    std::printf ("\n-- Synthé d'écoute MIDI --\n");
+    {
+        static const char* names[4] = { "piano", "basse", "violon", "synthé" };
+        const std::vector<SynthNote> one { { 0.10, 1.10, 57, 100 } }; // La2 pendant 1 s
+        for (int k = 0; k < kNumInstruments; ++k)
+        {
+            const auto ins = (Instrument) k;
+            std::vector<float> out;
+            const auto t0 = std::chrono::steady_clock::now();
+            renderMidiPreview (one, sr, (int64_t) (1.6 * sr), ins, false, out);
+            const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+            bool finite = true; float peak = 0.0f;
+            for (float v : out) { finite = finite && std::isfinite (v); peak = std::max (peak, std::abs (v)); }
+            check (finite && peak > 0.05f && peak <= 1.0f, std::string (names[k]) + " : son présent, sans saturation (crête " + std::to_string (peak) + ")");
+            auto fr = PitchAnalyzer::analyze (out.data(), (int64_t) out.size(), sr, as);
+            auto nn = NoteSegmenter::segment (fr, sr, as.hopSamples);
+            const int want = 57 + instrumentTranspose (ins);
+            const bool okPitch = ! nn.empty() && std::abs (nn[0].pitchCenter - (float) want) < 0.3f;
+            check (okPitch, std::string (names[k]) + " : joue la bonne note (" + (nn.empty() ? std::string ("rien") : std::to_string (nn[0].pitchCenter)) + ", attendu " + std::to_string (want) + ")");
+            check (secs < 0.5, std::string (names[k]) + " : 1 s de note rendue en " + std::to_string (secs) + " s");
+            // avant la note : silence
+            float pre = 0.0f;
+            for (int i = 0; i < (int) (0.09 * sr); ++i) pre = std::max (pre, std::abs (out[(size_t) i]));
+            check (pre == 0.0f, std::string (names[k]) + " : silence avant la note");
+        }
+        // notes courtes : rien ne sonne après 0,15 s + relâchement
+        std::vector<float> lg, sh;
+        renderMidiPreview (one, sr, (int64_t) (1.6 * sr), Instrument::synth, false, lg);
+        renderMidiPreview (one, sr, (int64_t) (1.6 * sr), Instrument::synth, true, sh);
+        auto rms = [&] (const std::vector<float>& v, double a, double b)
+        {
+            double e = 0; int n = 0;
+            for (int i = (int) (a * sr); i < (int) (b * sr) && i < (int) v.size(); ++i) { e += v[(size_t) i] * v[(size_t) i]; ++n; }
+            return n > 0 ? std::sqrt (e / n) : 0.0;
+        };
+        check (rms (sh, 0.6, 1.0) < 1.0e-4 && rms (lg, 0.6, 1.0) > 0.01, "notes courtes : coupées vite ; notes longues : tenues");
+        // entrées absurdes : ignorées sans planter
+        std::vector<SynthNote> bad { { std::nan (""), 1.0, 60, 90 }, { 0.5, 0.2, 60, 90 }, { -1.0, 0.3, 60, 90 }, { 0.2, 0.4, 500, 900 } };
+        std::vector<float> bo;
+        renderMidiPreview (bad, sr, (int64_t) sr, Instrument::piano, false, bo);
+        bool fin = true; for (float v : bo) fin = fin && std::isfinite (v);
+        check (bo.size() == (size_t) sr && fin, "notes absurdes ignorées sans planter");
+        renderMidiPreview (one, 0.0, 1000, Instrument::piano, false, bo);
+        check (bo.size() == 1000, "fréquence d'échantillonnage absurde : silence, pas de plantage");
     }
 
     std::printf ("\n%s (%d échec%s)\n", failures == 0 ? "TOUS LES TESTS PASSENT" : "DES TESTS ECHOUENT", failures, failures > 1 ? "s" : "");

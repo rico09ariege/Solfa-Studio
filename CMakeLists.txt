@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(SolfaStudio VERSION 0.8.0 LANGUAGES C CXX)
+project(SolfaStudio VERSION 0.9.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,7 +30,8 @@ add_library(solfa_core STATIC
     Source/core/Renderer.cpp
     Source/core/Scale.cpp
     Source/core/Choir.cpp
-    Source/core/Harmonizer.cpp)
+    Source/core/Harmonizer.cpp
+    Source/core/MidiSynth.cpp)
 target_include_directories(solfa_core PUBLIC Source/core)
 target_link_libraries(solfa_core PUBLIC signalsmith-stretch)
 set_target_properties(solfa_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

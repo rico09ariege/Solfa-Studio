@@ -10,7 +10,7 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
 
 > Version 0.1 — première version de travail. Le code est testé automatiquement à chaque modification (voir l'onglet *Actions*).
 
-## Ce que fait la version 0.8
+## Ce que fait la version 0.9
 
 - **Quatre modes de travail** (nouveau en 0.7), en haut de la fenêtre ou avec les touches **1 à 4** :
   - **Éditeur** (orange) : justesse et expression de la voix ;
@@ -19,6 +19,9 @@ Il fonctionne **en logiciel autonome** et **en plugin VST3** (et AU sur Mac) dan
   - **Réglages** : tonalité, export, dossier de Solfa, gestes et raccourcis.
 
   Chaque mode a sa couleur (pastille, boutons, curseurs, barre d'état) et sa carte « Envoyer vers le DAW ». Le mode choisi est enregistré avec le projet.
+- **Nouveau en 0.9** :
+  - **Sélection par rectangle** : clic-glisser dans le vide sélectionne plusieurs notes, dans les trois modes (Maj pour ajouter). En mode Chœur, les notes choisies se déplacent ensemble (une seule annulation) et Suppr les libère. Pour déplacer la vue : **Alt + glisser**, le bouton du milieu, ou la molette ;
+  - **Écouter le MIDI** (mode Audio → MIDI) : un petit synthé intégré joue tes notes MIDI pendant la lecture, au choix **Piano, Basse** (une octave plus bas), **Violon** ou **Synthé**, en **notes courtes** (0,15 s, pour entendre le rythme) ou **longues**, avec ou sans la voix, et avec son volume. Synthèse calculée sur ton ordinateur, sans aucun fichier de sons à installer.
 - **Nouveau en 0.8** :
   - **Tonalité plus fiable** : les notes longues et la note de fin comptent davantage, une gamme qui laisse de côté des notes tenues est écartée. Quand Solfa hésite, il l'écrit (« incertaine ») et propose les deux autres tonalités probables tout en haut du menu ;
   - **Une couleur par voix du chœur** (tierce ↑ violet, quinte ↑ rose, tierce ↓ menthe, octave ↑ or), la même dans le panneau et sur le piano-roll ;

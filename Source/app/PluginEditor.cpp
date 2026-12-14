@@ -838,6 +838,51 @@ SolfaEditor::SolfaEditor (SolfaProcessor& p)
     midiResetBtn.setWantsKeyboardFocus (false);
     midiResetBtn.setTooltip (juce::String::fromUTF8 ("Oublie les retouches MIDI : une note par note chantée, comme au départ (Ctrl+Z pour annuler)"));
     midiResetBtn.onClick = [this] { session.resetMidiNotes(); };
+    // Écoute du MIDI avec un petit synthé intégré
+    const auto cyan = modeColour (modeMidi);
+    auto styleToggle = [&] (juce::TextButton& b)
+    {
+        addChildComponent (b);
+        b.setWantsKeyboardFocus (false);
+        b.setColour (juce::TextButton::buttonOnColourId, cyan);
+        b.setColour (juce::TextButton::textColourOnId, bg);
+    };
+    styleToggle (midiListenBtn);
+    midiListenBtn.setClickingTogglesState (true);
+    midiListenBtn.setTooltip (juce::String::fromUTF8 ("Joue les notes MIDI avec l'instrument choisi pendant la lecture (Espace)"));
+    midiListenBtn.onClick = [this] { session.setMidiSynthOn (midiListenBtn.getToggleState()); refreshSynthControls(); };
+    static const char* instrTips[4] = { "Piano", "Basse (jouée une octave plus bas)", "Violon (avec vibrato)", "Synthé" };
+    for (int k = 0; k < 4; ++k)
+    {
+        styleToggle (instrBtn[k]);
+        instrBtn[k].setRadioGroupId (704);
+        instrBtn[k].setTooltip (juce::String::fromUTF8 (instrTips[k]));
+        instrBtn[k].onClick = [this, k]
+        {
+            session.setMidiInstrument (k);
+            if (! session.midiSynthOn.load()) session.setMidiSynthOn (true); // choisir un instrument, c'est vouloir l'entendre
+            refreshSynthControls();
+        };
+    }
+    for (int k = 0; k < 2; ++k)
+    {
+        styleToggle (lenBtn[k]);
+        lenBtn[k].setRadioGroupId (705);
+        lenBtn[k].onClick = [this, k] { session.setMidiShort (k == 0); refreshSynthControls(); };
+    }
+    lenBtn[0].setTooltip (juce::String::fromUTF8 ("Chaque note dure au plus 0,15 s : on entend bien les attaques et le rythme"));
+    lenBtn[1].setTooltip (juce::String::fromUTF8 ("Chaque note dure toute sa longueur"));
+    styleToggle (withVoiceBtn);
+    withVoiceBtn.setClickingTogglesState (true);
+    withVoiceBtn.setTooltip (juce::String::fromUTF8 ("Désactivé : on n'entend que le MIDI"));
+    withVoiceBtn.onClick = [this] { session.midiWithVoice = withVoiceBtn.getToggleState(); };
+    addChildComponent (midiLevelSlider);
+    midiLevelSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    midiLevelSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    midiLevelSlider.setRange (0.0, 150.0, 1.0);
+    midiLevelSlider.setTooltip (juce::String::fromUTF8 ("Volume du synthé"));
+    midiLevelSlider.onValueChange = [this] { session.midiLevel = (float) (midiLevelSlider.getValue() / 100.0); repaint (inspectorArea); };
+    refreshSynthControls();
     refreshMidiTools();
     // Sources audio → MIDI : la voix aujourd'hui, guitare et basse au prochain chantier
     for (int k = 0; k < 3; ++k)
@@ -1045,7 +1090,7 @@ void SolfaEditor::resized()
         midiSrcBtn[0].setBounds (st.removeFromLeft (sw));
         midiSrcBtn[1].setBounds (st.removeFromLeft (sw));
         midiSrcBtn[2].setBounds (st);
-        ins.removeFromTop (14 + 56 + 30);       // nombre de notes + titre « Outils » (dessinés)
+        ins.removeFromTop (12 + 46 + 28);       // nombre de notes + titre « Outils » (dessinés)
         for (int row = 0; row < 2; ++row)
         {
             auto rr = ins.removeFromTop (34);
@@ -1055,8 +1100,29 @@ void SolfaEditor::resized()
             midiToolBtn[row * 2 + 1].setBounds (rr);
             ins.removeFromTop (6);
         }
+        midiResetBtn.setBounds (ins.removeFromTop (30));
+        ins.removeFromTop (28);                  // titre « Écouter » (dessiné)
+        midiListenBtn.setBounds (ins.removeFromTop (32));
         ins.removeFromTop (6);
-        midiResetBtn.setBounds (ins.removeFromTop (32));
+        {
+            auto rr = ins.removeFromTop (30);
+            const int w = rr.getWidth() / 4;
+            for (int k = 0; k < 3; ++k) instrBtn[k].setBounds (rr.removeFromLeft (w));
+            instrBtn[3].setBounds (rr);
+        }
+        ins.removeFromTop (6);
+        {
+            auto rr = ins.removeFromTop (28);
+            lenBtn[0].setBounds (rr.removeFromLeft (rr.getWidth() / 2));
+            lenBtn[1].setBounds (rr);
+        }
+        ins.removeFromTop (8);
+        {
+            auto rr = ins.removeFromTop (26);
+            withVoiceBtn.setBounds (rr.removeFromLeft (118));
+            rr.removeFromLeft (12);
+            midiLevelSlider.setBounds (rr);
+        }
     }
     if (shortcutPanel != nullptr) shortcutPanel->setBounds (getLocalBounds());
 }
@@ -1205,8 +1271,8 @@ void SolfaEditor::paint (juce::Graphics& g)
     else if (mode == modeMidi)
     {
         heading();
-        auto box = juce::Rectangle<float> ((float) midiSrcBtn[0].getX(), (float) midiSrcBtn[0].getBottom() + 14.0f,
-                                           (float) (midiSrcBtn[2].getRight() - midiSrcBtn[0].getX()), 56.0f);
+        auto box = juce::Rectangle<float> ((float) midiSrcBtn[0].getX(), (float) midiSrcBtn[0].getBottom() + 12.0f,
+                                           (float) (midiSrcBtn[2].getRight() - midiSrcBtn[0].getX()), 46.0f);
         g.setColour (bg);
         g.fillRoundedRectangle (box, 12.0f);
         g.setColour (line);
@@ -1214,21 +1280,24 @@ void SolfaEditor::paint (juce::Graphics& g)
         auto bi = box.reduced (12.0f, 8.0f);
         g.setColour (muted);
         g.setFont (sans (12.0f));
-        g.drawText ("Notes MIDI", bi.removeFromTop (16.0f), juce::Justification::centredLeft);
+        g.drawText ("Notes MIDI", bi.removeFromTop (12.0f), juce::Justification::centredLeft);
         g.setColour (text);
-        g.setFont (mono (18.0f));
+        g.setFont (mono (17.0f));
         g.drawText (juce::String ((int) session.getMidiNotes().size()), bi, juce::Justification::centredLeft);
         g.setColour (muted);
         g.setFont (sans (12.0f));
         g.drawText (session.isMidiEdited() ? juce::String::fromUTF8 ("retouché à la main") : juce::String::fromUTF8 ("calculé depuis la voix"),
-                    box.reduced (12.0f, 8.0f).withTrimmedTop (16.0f), juce::Justification::centredRight);
+                    box.reduced (12.0f, 8.0f).withTrimmedTop (12.0f), juce::Justification::centredRight);
         g.setFont (sans (11.0f, true));
         g.drawText ("OUTILS", juce::Rectangle<float> (box.getX(), (float) midiToolBtn[0].getY() - 20.0f, box.getWidth(), 14.0f), juce::Justification::centredLeft);
-        g.setFont (sans (12.0f));
-        g.drawFittedText (juce::String::fromUTF8 ("Suppr : effacer les notes choisies · clic droit : couper ou effacer · Ctrl+Z : annuler.\n"
-                                                  "En préparation : alléger le MIDI et les sources guitare et basse."),
-                          juce::Rectangle<float> (box.getX(), (float) midiResetBtn.getBottom() + 12.0f, box.getWidth(), 70.0f).toNearestInt(),
-                          juce::Justification::topLeft, 5, 0.9f);
+        g.drawText (juce::String::fromUTF8 ("ÉCOUTER LE MIDI"), juce::Rectangle<float> (box.getX(), (float) midiListenBtn.getY() - 20.0f, box.getWidth(), 14.0f),
+                    juce::Justification::centredLeft);
+        if (session.midiSynthOn.load())
+        {
+            g.setFont (sans (11.0f));
+            g.drawText (session.isMidiSynthReady() ? juce::String::fromUTF8 ("prêt") : juce::String::fromUTF8 ("préparation du son…"),
+                        juce::Rectangle<float> (box.getX(), (float) midiListenBtn.getY() - 20.0f, box.getWidth(), 14.0f), juce::Justification::centredRight);
+        }
     }
     else
     {
@@ -1347,7 +1416,12 @@ void SolfaEditor::timerCallback()
 
     for (auto* b : { &openBtn, &playBtn, &stopBtn, &loopBtn, &undoBtn, &redoBtn, &fitBtn, &captureBtn, &helpBtn, &fullBtn })
         b->tick (dt);
-    if (mode == modeMidi) midiResetBtn.setEnabled (session.isMidiEdited());
+    if (mode == modeMidi)
+    {
+        midiResetBtn.setEnabled (session.isMidiEdited());
+        const bool ready = session.isMidiSynthReady();
+        if (ready != lastSynthReady) { lastSynthReady = ready; repaint (inspectorArea); }
+    }
     {
         const bool full = isFullscreen(); // l'état peut changer hors de Solfa (touche du système)
         fullBtn.setIcon (full ? IconButton::Icon::exitFullscreen : IconButton::Icon::fullscreen);
@@ -1372,6 +1446,7 @@ void SolfaEditor::timerCallback()
     if (session.getAnalysisId() != lastAnalysis && st == Session::State::ready)
     {
         lastAnalysis = session.getAnalysisId();
+        refreshSynthControls(); // réglages d'écoute rechargés avec le projet
         if (session.isKeyUncertain() && session.keyAuto.load())
         {
             Key a; a.tonic = session.detectedTonic.load(); a.minor = session.detectedMinor.load();
@@ -1658,6 +1733,11 @@ void SolfaEditor::applyMode()
     for (auto& b : midiSrcBtn) b.setVisible (mi);
     for (auto& b : midiToolBtn) b.setVisible (mi);
     midiResetBtn.setVisible (mi);
+    for (juce::Component* c : { (juce::Component*) &midiListenBtn, (juce::Component*) &withVoiceBtn, (juce::Component*) &midiLevelSlider })
+        c->setVisible (mi);
+    for (auto& b : instrBtn) b.setVisible (mi);
+    for (auto& b : lenBtn) b.setVisible (mi);
+    if (mi) refreshSynthControls();
 
     audioCard.setVisible (ed);
     choirCard.setVisible (ch);
@@ -1694,7 +1774,9 @@ bool SolfaEditor::keyPressed (const juce::KeyPress& k)
     if (k == juce::KeyPress::downKey)                          { nudgeSelection (mods.isAltDown() ? -0.1f : -1.0f); return true; }
     if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
     {
-        if (mode == modeMidi) roll.deleteSelectedMidi(); else resetSelection();
+        if (mode == modeMidi) roll.deleteSelectedMidi();
+        else if (mode == modeChoir) roll.releaseSelectedChoir();
+        else resetSelection();
         return true;
     }
     if (k == juce::KeyPress::homeKey)                          { session.playhead = session.voiceStart.load(); return true; }
@@ -1739,6 +1821,21 @@ void SolfaEditor::perform (Action a)
         case Action::help:         showHelp(); break;
         case Action::count:        break;
     }
+}
+
+void SolfaEditor::refreshSynthControls()
+{
+    const bool on = session.midiSynthOn.load();
+    midiListenBtn.setToggleState (on, juce::dontSendNotification);
+    midiListenBtn.setButtonText (on ? juce::String::fromUTF8 ("Écoute du MIDI : activée") : juce::String::fromUTF8 ("Écouter le MIDI"));
+    for (int k = 0; k < 4; ++k) instrBtn[k].setToggleState (session.getMidiInstrument() == k, juce::dontSendNotification);
+    lenBtn[0].setToggleState (session.isMidiShort(), juce::dontSendNotification);
+    lenBtn[1].setToggleState (! session.isMidiShort(), juce::dontSendNotification);
+    withVoiceBtn.setToggleState (session.midiWithVoice.load(), juce::dontSendNotification);
+    midiLevelSlider.setValue (session.midiLevel.load() * 100.0, juce::dontSendNotification);
+    for (auto* c : { (juce::Component*) &lenBtn[0], (juce::Component*) &lenBtn[1], (juce::Component*) &withVoiceBtn, (juce::Component*) &midiLevelSlider })
+        c->setAlpha (on ? 1.0f : 0.55f);
+    repaint (inspectorArea);
 }
 
 void SolfaEditor::refreshMidiTools()

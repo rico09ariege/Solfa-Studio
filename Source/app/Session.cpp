@@ -6,6 +6,7 @@
 #include "Scale.h"
 #include "Choir.h"
 #include "Harmonizer.h"
+#include "MidiSynth.h"
 
 #include <signalsmith-stretch/signalsmith-stretch.h>
 
@@ -332,6 +333,7 @@ void Session::run()
                 playOriginal.reset();
                 playEdited.reset();
                 playChoir.reset();
+                playMidi.reset();
             }
             araSourceId = id;
             doLoadReader (std::move (r), juce::File());
@@ -360,7 +362,11 @@ void Session::run()
             renderRequested = false;
             doRender();
             renderBusy = false;
+            if (! midiEdited.load()) midiRenderRequested = true; // le MIDI calculé suit la voix
         }
+
+        if (midiRenderRequested.exchange (false))
+            doRenderMidi();
     }
 }
 
@@ -704,41 +710,55 @@ void Session::setChoirLocksNow (std::vector<ChoirLock> locks)
 
 bool Session::setChoirLock (int voice, int noteIndex, int pitch)
 {
-    if (voice < 0 || voice > 3) return false;
+    return setChoirLocks ({ { voice, noteIndex, pitch } }) > 0;
+}
+
+int Session::setChoirLocks (const std::vector<ChoirEdit>& edits)
+{
+    if (edits.empty() || edits.size() > kMaxChoirLocks) return 0;
     std::vector<ChoirLock> before, after;
+    int changed = 0;
+    bool anyLock = false;
     {
         std::lock_guard<std::mutex> l (dataMutex);
-        if (noteIndex < 0 || noteIndex >= (int) notes.size()) return false;
-        const auto& n = notes[(size_t) noteIndex];
         const double sr = sampleRate.load();
         before = choirLocks;
-        // un seul verrou par note et par voix : on retire ceux qui tombent dans cette note
-        for (const auto& k : choirLocks)
+        after = choirLocks;
+        for (const auto& e : edits)
         {
-            const auto t = (int64_t) std::llround (k.at * sr);
-            if (k.voice == voice && t >= n.start && t < n.end) continue;
-            after.push_back (k);
-        }
-        if (pitch >= 0)
-        {
-            // la voix reste à deux octaves au plus de la mélodie, dans une tessiture humaine
-            const int lead = (int) std::lround (n.editedPitch());
-            pitch = juce::jlimit (std::max (24, lead - 24), std::min (108, lead + 24), pitch);
-            if (after.size() >= kMaxChoirLocks) return false;
-            after.push_back ({ voice, (double) (n.start + n.end) * 0.5 / sr, pitch });
+            if (e.voice < 0 || e.voice > 3 || e.note < 0 || e.note >= (int) notes.size()) continue;
+            const auto& n = notes[(size_t) e.note];
+            // un seul verrou par note et par voix : on retire ceux qui tombent dans cette note
+            after.erase (std::remove_if (after.begin(), after.end(), [&] (const ChoirLock& k)
+                         {
+                             const auto t = (int64_t) std::llround (k.at * sr);
+                             return k.voice == e.voice && t >= n.start && t < n.end;
+                         }), after.end());
+            if (e.pitch >= 0)
+            {
+                // la voix reste à deux octaves au plus de la mélodie, dans une tessiture humaine
+                const int lead = (int) std::lround (n.editedPitch());
+                const int p = juce::jlimit (std::max (24, lead - 24), std::min (108, lead + 24), e.pitch);
+                if (after.size() >= kMaxChoirLocks) break;
+                after.push_back ({ e.voice, (double) (n.start + n.end) * 0.5 / sr, p });
+                anyLock = true;
+            }
+            ++changed;
         }
         if (after.size() == before.size())
         {
             bool same = true;
             for (size_t i = 0; i < after.size() && same; ++i)
                 same = after[i].voice == before[i].voice && after[i].pitch == before[i].pitch && after[i].at == before[i].at;
-            if (same) return false;
+            if (same) return 0;
         }
     }
-    undo.beginNewTransaction (pitch >= 0 ? juce::String::fromUTF8 ("Déplacer une note du chœur")
-                                         : juce::String::fromUTF8 ("Libérer une note du chœur"));
+    if (changed == 0) return 0;
+    const bool many = edits.size() > 1;
+    undo.beginNewTransaction (anyLock ? juce::String::fromUTF8 (many ? "Déplacer des notes du chœur" : "Déplacer une note du chœur")
+                                      : juce::String::fromUTF8 (many ? "Libérer des notes du chœur" : "Libérer une note du chœur"));
     undo.perform (new ChoirLockAction (*this, std::move (before), std::move (after)));
-    return true;
+    return changed;
 }
 
 std::vector<Session::MidiNote> Session::midiFromNotes (const std::vector<Note>& notes, double sampleRate, bool edited)
@@ -789,6 +809,9 @@ void Session::setMidiNow (std::vector<MidiNote> v, bool edited)
         midiEdited = edited;
     }
     ++midiVersion;
+    midiSynthReady = false;
+    midiRenderRequested = true;
+    notify();
 }
 
 bool Session::setMidiNotes (std::vector<MidiNote> v, const juce::String& actionName)
@@ -815,6 +838,61 @@ void Session::resetMidiNotes()
     }
     undo.beginNewTransaction (juce::String::fromUTF8 ("Recalculer le MIDI depuis la voix"));
     undo.perform (new MidiAction (*this, std::move (oldList), true, {}, false));
+}
+
+void Session::setMidiInstrument (int instrument)
+{
+    instrument = juce::jlimit (0, kNumInstruments - 1, instrument);
+    if (instrument == midiInstrument.load()) return;
+    midiInstrument = instrument;
+    midiSynthReady = false;
+    midiRenderRequested = true;
+    notify();
+}
+
+void Session::setMidiShort (bool shortNotes)
+{
+    if (shortNotes == midiShort.load()) return;
+    midiShort = shortNotes;
+    midiSynthReady = false;
+    midiRenderRequested = true;
+    notify();
+}
+
+void Session::setMidiSynthOn (bool on)
+{
+    midiSynthOn = on;
+    if (on) { midiRenderRequested = true; notify(); }
+}
+
+void Session::doRenderMidi()
+{
+    if (! midiSynthOn.load()) return; // rendu seulement quand on veut l'entendre
+    std::shared_ptr<const AudioData> ref;
+    {
+        const juce::SpinLock::ScopedLockType sl (playLock);
+        ref = playOriginal;
+    }
+    if (ref == nullptr || ref->length() == 0) return;
+    const auto midi = getMidiNotes();
+    std::vector<SynthNote> sn;
+    sn.reserve (midi.size());
+    for (const auto& m : midi) sn.push_back ({ m.start, m.end, m.pitch, m.velocity });
+    auto out = std::make_shared<AudioData>();
+    out->sampleRate = ref->sampleRate;
+    out->channels.resize (1);
+    renderMidiPreview (sn, ref->sampleRate, ref->length(), (Instrument) midiInstrument.load(), midiShort.load(),
+                       out->channels[0],
+                       +[] (void* ctx) { auto* self = static_cast<Session*> (ctx); return self->threadShouldExit() || self->midiRenderRequested.load(); },
+                       this);
+    if (midiRenderRequested.load() || threadShouldExit()) return; // une nouvelle retouche arrive : on recommencera
+    std::shared_ptr<const AudioData> old;
+    {
+        const juce::SpinLock::ScopedLockType sl (playLock);
+        old = std::move (playMidi);
+        playMidi = std::move (out);
+    }
+    midiSynthReady = true;
 }
 
 int Session::clearChoirLocks (int voice)
@@ -1002,6 +1080,11 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
             cgl[k] = g * std::sqrt (0.5f * (1.0f - p));
             cgr[k] = g * std::sqrt (0.5f * (1.0f + p));
         }
+    // Écoute du MIDI : le synthé, avec ou sans la voix
+    const AudioData* midiAudio = playMidi.get();
+    const bool midiOn = midiSynthOn.load() && midiAudio != nullptr && midiAudio->numChannels() > 0;
+    const float voiceGainNow = midiOn && ! midiWithVoice.load() ? 0.0f : 1.0f;
+    const float midiGain = juce::jlimit (0.0f, 1.5f, midiLevel.load());
     const int outCh = buffer.getNumChannels();
     for (int i = 0; i < numSamples; ++i)
     {
@@ -1013,8 +1096,10 @@ bool Session::renderPlayback (juce::AudioBuffer<float>& buffer, int numSamples)
         for (int c = 0; c < outCh; ++c)
         {
             const auto& ch = d->channels[(size_t) std::min (c, d->numChannels() - 1)];
-            float v = ch[(size_t) pos];
-            if (choirOn && pos < choir->length())
+            float v = ch[(size_t) pos] * voiceGainNow;
+            if (midiOn && pos < midiAudio->length())
+                v += midiAudio->channels[0][(size_t) pos] * midiGain;
+            if (choirOn && voiceGainNow > 0.0f && pos < choir->length()) // « MIDI seul » : ni voix ni chœur
                 for (int k = 0; k < choir->numChannels(); ++k)
                     v += choir->channels[(size_t) k][(size_t) pos] * (c == 0 ? cgl[k] : cgr[k]);
             buffer.setSample (c, i, v);
@@ -1504,6 +1589,11 @@ juce::ValueTree Session::toState() const
     t.setProperty ("keyMinor", keyMinor.load(), nullptr);
     t.setProperty ("keyAuto", keyAuto.load(), nullptr);
     t.setProperty ("uiMode", uiMode.load(), nullptr);
+    t.setProperty ("midiSynth", midiSynthOn.load(), nullptr);
+    t.setProperty ("midiInstrument", midiInstrument.load(), nullptr);
+    t.setProperty ("midiShort", midiShort.load(), nullptr);
+    t.setProperty ("midiWithVoice", midiWithVoice.load(), nullptr);
+    t.setProperty ("midiLevel", midiLevel.load(), nullptr);
     t.setProperty ("choirMask", choirMask.load(), nullptr);
     t.setProperty ("choirStyle", choirStyle.load(), nullptr);
     t.setProperty ("choirLevel", choirLevel.load(), nullptr);
@@ -1632,6 +1722,15 @@ void Session::restoreState (const juce::ValueTree& t)
     keyTonic = juce::jlimit (-1, 11, (int) t.getProperty ("keyTonic", -1));
     keyMinor = (bool) t.getProperty ("keyMinor", false);
     uiMode = juce::jlimit (0, 3, (int) t.getProperty ("uiMode", 0));
+    midiSynthOn = (bool) t.getProperty ("midiSynth", false);
+    midiInstrument = juce::jlimit (0, kNumInstruments - 1, (int) t.getProperty ("midiInstrument", 0));
+    midiShort = (bool) t.getProperty ("midiShort", false);
+    midiWithVoice = (bool) t.getProperty ("midiWithVoice", true);
+    {
+        const double lv = (double) t.getProperty ("midiLevel", 0.8);
+        midiLevel = std::isfinite (lv) ? (float) juce::jlimit (0.0, 1.5, lv) : 0.8f;
+    }
+    midiSynthReady = false;
     choirMask = juce::jlimit (0, 15, (int) t.getProperty ("choirMask", 0));
     // Projet d'avant le moteur d'harmonie : on garde le son d'origine (classique)
     choirStyle = juce::jlimit (0, 2, (int) t.getProperty ("choirStyle", 0));

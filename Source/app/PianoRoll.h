@@ -54,6 +54,9 @@ public:
     /** Efface les notes MIDI sélectionnées (touche Suppr). */
     void deleteSelectedMidi();
     int getMidiSelectionSize() const noexcept { return (int) midiSel.size(); }
+    /** Libère les notes du chœur sélectionnées (touche Suppr en mode chœur). */
+    void releaseSelectedChoir();
+    int getChoirSelectionSize() const noexcept { return (int) choirSel.size(); }
 
    #if SOLFA_DEV_HOOKS // pour les tests d'intégration (gestes simulés)
     juce::Point<float> devPoint (double seconds, float pitch) const { return { secondsToX (seconds), pitchToY (pitch) }; }
@@ -94,6 +97,14 @@ private:
     std::array<std::vector<int>, 4> ghostTarget;        // hauteur visée par voix (-1 = voix éteinte)
     std::array<std::vector<float>, 4> ghostAnim;        // hauteur affichée (glisse vers la visée)
     GhostHit choirHover, choirDrag;
+    // Sélection multiple : rectangle (clic-glisser dans le vide), Maj pour ajouter
+    std::set<std::pair<int, int>> choirSel, choirSelBase;  // (voix, note)
+    std::set<int> selBase, midiSelBase;
+    juce::Rectangle<float> lassoRect;
+    void updateLasso();
+    struct ChoirMove { int voice, note, start; };
+    std::vector<ChoirMove> choirMoves;                    // notes du chœur déplacées ensemble
+    int choirDelta = 0;
     int choirDragStart = 0, choirDragPitch = 0;
 
     // Mode : notes de la voix atténuées en chœur / MIDI, chœur mis en avant, notes MIDI visibles
@@ -163,7 +174,7 @@ private:
 
     // Interaction
     std::set<int> selection;
-    enum class Drag { none, notes, pan, ruler, piano, choir, midi } drag = Drag::none;
+    enum class Drag { none, notes, pan, ruler, piano, choir, midi, lasso } drag = Drag::none;
     int pianoMidi = -1;
     double rulerDownSec = 0.0;
     bool rulerMoved = false;

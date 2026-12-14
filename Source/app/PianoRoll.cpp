@@ -281,6 +281,8 @@ void PianoRoll::tick (float dt)
         }
     }
     refreshMidi();
+    for (auto it = choirSel.begin(); it != choirSel.end();)   // notes coupées / recollées : sélection nettoyée
+        it = (it->second >= (int) notes.size()) ? choirSel.erase (it) : std::next (it);
     updateGhostTargets();
     const float kc = smoothFactor (dt, 0.07f);
     for (int v = 0; v < 4; ++v)
@@ -308,7 +310,9 @@ void PianoRoll::setMode (int m)
     if (m == rollMode) return;
     rollMode = m;
     if (drag == Drag::midi) { midi = midiStart; midiDrag = MidiDrag::none; previewMidi (-1); }
-    if (drag == Drag::notes || drag == Drag::choir || drag == Drag::midi) drag = Drag::none;
+    if (drag == Drag::notes || drag == Drag::choir || drag == Drag::midi || drag == Drag::lasso) drag = Drag::none;
+    lassoRect = {};
+    choirMoves.clear();
     midiHover = -1;
     hover = -1;
     choirHover = {};
@@ -346,6 +350,13 @@ void PianoRoll::updateGhostTargets()
                 p = lockCache[(size_t) v][i];                         // verrou : affiché tout de suite
             if (drag == Drag::choir && choirDrag.voice == v && choirDrag.note == (int) i)
                 p = choirDragPitch;                                   // la note suit la souris
+            else if (drag == Drag::choir && choirMoves.size() > 1)
+                for (const auto& mv : choirMoves)
+                    if (mv.voice == v && mv.note == (int) i)
+                    {
+                        const int ld = (int) std::lround (lead);
+                        p = juce::jlimit (std::max (24, ld - 24), std::min (108, ld + 24), mv.start + choirDelta);
+                    }
             tgt[i] = p;
         }
     }
@@ -394,6 +405,8 @@ void PianoRoll::showChoirMenu (GhostHit h)
     juce::PopupMenu m;
     m.addSectionHeader (juce::String::fromUTF8 ("Chœur · ") + voiceName (h.voice));
     m.addItem (1, juce::String::fromUTF8 ("Libérer cette note (double-clic)"), locked);
+    if (choirSel.size() > 1)
+        m.addItem (4, juce::String::fromUTF8 ("Libérer les notes choisies (") + juce::String ((int) choirSel.size()) + ")");
     m.addItem (2, juce::String::fromUTF8 ("Libérer toute la voix ") + voiceName (h.voice), voiceLocks);
     m.addItem (3, juce::String::fromUTF8 ("Libérer tout le chœur"), anyLocks);
     juce::Component::SafePointer<PianoRoll> safe (this);
@@ -403,6 +416,7 @@ void PianoRoll::showChoirMenu (GhostHit h)
                      {
                          if (safe == nullptr) return;
                          if (r == 1) safe->releaseChoirNote (h);
+                         else if (r == 4) safe->releaseSelectedChoir();
                          else if (r == 2 || r == 3)
                          {
                              const int n = safe->session.clearChoirLocks (r == 2 ? h.voice : -1);
@@ -624,11 +638,17 @@ void PianoRoll::drawGhosts (juce::Graphics& g, juce::Rectangle<float> area)
                 const bool locked = dragged || ((size_t) v < lockCache.size() && (size_t) i < lockCache[(size_t) v].size()
                                                 && lockCache[(size_t) v][(size_t) i] >= 0);
                 const bool hovered = choirHover.voice == v && choirHover.note == i;
+                const bool picked = choirSel.count ({ v, i }) > 0;
                 const float rr = b.getHeight() * 0.5f;
                 g.setColour (violet.withAlpha ((locked ? 0.48f : 0.26f) * ap + (hovered ? 0.12f : 0.0f)));
                 g.fillRoundedRectangle (b, rr);
                 g.setColour (violet.withAlpha ((locked || hovered ? 1.0f : 0.85f) * ap));
                 g.drawRoundedRectangle (b, rr, locked ? 1.6f : 1.0f);
+                if (picked)
+                {
+                    g.setColour (text.withAlpha (0.9f * ap));
+                    g.drawRoundedRectangle (b.expanded (2.0f), rr + 2.0f, 1.4f); // note choisie
+                }
                 if (locked && b.getWidth() > 16.0f && b.getHeight() > 7.0f)
                 {
                     // petit cadenas : anse + corps
@@ -1126,6 +1146,20 @@ void PianoRoll::paint (juce::Graphics& g)
     if (dimLead) g.endTransparencyLayer();
     if (rollMode == 1) drawGhosts (g, area);
     drawMidi (g, area);
+    if (drag == Drag::lasso && ! lassoRect.isEmpty())
+    {
+        // rectangle de sélection, de la couleur du mode
+        const juce::Colour lc = rollMode == 1 ? juce::Colour (0xffc4a1ff) : (rollMode == 2 ? juce::Colour (0xff5cc8ff) : accent);
+        g.setColour (lc.withAlpha (0.10f));
+        g.fillRect (lassoRect);
+        g.setColour (lc.withAlpha (0.9f));
+        const float dl[] = { 5.0f, 4.0f };
+        juce::Path pth;
+        pth.addRectangle (lassoRect);
+        juce::Path dashed;
+        juce::PathStrokeType (1.2f).createDashedStroke (dashed, pth, dl, 2);
+        g.fillPath (dashed);
+    }
 
     // ---- Zone sélectionnée : l'extérieur est assombri ----------------------
     if (session.hasRange())
@@ -1277,6 +1311,14 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    // Bouton du milieu : déplacer la vue, où que l'on clique
+    if (e.mods.isMiddleButtonDown())
+    {
+        drag = Drag::pan;
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
+
     if (rollMode == 2 && midiMouseDown (e))
         return;
 
@@ -1322,18 +1364,86 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
             showChoirMenu (gh);
             return;
         }
+        const std::pair<int, int> key { gh.voice, gh.note };
+        if (e.mods.isShiftDown())
+        {
+            if (choirSel.count (key)) { choirSel.erase (key); repaint(); return; }
+            choirSel.insert (key);
+        }
+        else if (! choirSel.count (key))
+            choirSel = { key };
         drag = Drag::choir;
         choirDrag = gh;
+        choirDelta = 0;
+        choirMoves.clear();
+        for (const auto& [v, i] : choirSel)
+            if ((size_t) v < ghostAnim.size() && (size_t) i < ghostAnim[(size_t) v].size() && ghostAnim[(size_t) v][(size_t) i] >= 0.0f)
+                choirMoves.push_back ({ v, i, (int) std::lround (ghostAnim[(size_t) v][(size_t) i]) });
         choirDragStart = choirDragPitch = (int) std::lround (ghostAnim[(size_t) gh.voice][(size_t) gh.note]);
         session.pianoNoteOn (choirDragPitch); // on entend la note du choriste
         repaint();
         return;
     }
 
-    if (! e.mods.isShiftDown() && ! selection.empty())
-        clearSelection();
-    drag = Drag::pan;
-    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    // Alt + glisser dans le vide : déplacer la vue
+    if (e.mods.isAltDown())
+    {
+        drag = Drag::pan;
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
+    // Glisser dans le vide : rectangle de sélection (Maj : ajoute à la sélection)
+    if (! e.mods.isShiftDown())
+    {
+        if (rollMode == 0 && ! selection.empty()) clearSelection();
+        if (rollMode == 1) choirSel.clear();
+        if (rollMode == 2 && ! midiSel.empty()) { midiSel.clear(); if (onMidiChanged) onMidiChanged(); }
+    }
+    selBase = selection;
+    choirSelBase = choirSel;
+    midiSelBase = midiSel;
+    lassoRect = { e.position, e.position };
+    drag = Drag::lasso;
+    repaint();
+}
+
+void PianoRoll::updateLasso()
+{
+    const auto r = lassoRect;
+    if (rollMode == 0)
+    {
+        selection = selBase;
+        for (int i = 0; i < (int) notes.size(); ++i)
+            if (blobBounds (i).intersects (r)) selection.insert (i);
+        if (onSelectionChanged) onSelectionChanged();
+    }
+    else if (rollMode == 1)
+    {
+        choirSel = choirSelBase;
+        for (int v = 0; v < 4; ++v)
+            for (int i = 0; i < (int) std::min (ghostAnim[(size_t) v].size(), notes.size()); ++i)
+                if (ghostAnim[(size_t) v][(size_t) i] >= 0.0f && ghostBounds (i, ghostAnim[(size_t) v][(size_t) i]).intersects (r))
+                    choirSel.insert ({ v, i });
+    }
+    else
+    {
+        midiSel = midiSelBase;
+        for (int i = 0; i < (int) midi.size(); ++i)
+            if (midiBounds (midi[(size_t) i]).intersects (r)) midiSel.insert (i);
+        if (onMidiChanged) onMidiChanged();
+    }
+    repaint();
+}
+
+void PianoRoll::releaseSelectedChoir()
+{
+    if (rollMode != 1 || choirSel.empty()) return;
+    std::vector<Session::ChoirEdit> ed;
+    for (const auto& [v, i] : choirSel) ed.push_back ({ v, i, -1 });
+    const int n = session.setChoirLocks (ed);
+    if (onMessage)
+        onMessage (n > 0 ? juce::String (n) + juce::String::fromUTF8 (n > 1 ? " notes du chœur libérées · Ctrl+Z pour annuler" : " note du chœur libérée · Ctrl+Z pour annuler")
+                         : juce::String::fromUTF8 ("Ces notes du chœur sont déjà libres."));
 }
 
 void PianoRoll::mouseDrag (const juce::MouseEvent& e)
@@ -1392,12 +1502,16 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
             repaint();
             break;
         }
+        case Drag::lasso:
+            lassoRect = juce::Rectangle<float> (downPos, e.position);
+            updateLasso();
+            break;
         case Drag::choir:
         {
             if (choirDrag.note < 0 || choirDrag.note >= (int) notes.size()) break;
+            choirDelta = (int) std::lround (-(e.position.y - downPos.y) / view.semitoneH);
             const int lead = (int) std::lround (notes[(size_t) choirDrag.note].editedPitch());
-            const int m = juce::jlimit (std::max (24, lead - 24), std::min (108, lead + 24),
-                                        choirDragStart + (int) std::lround (-(e.position.y - downPos.y) / view.semitoneH));
+            const int m = juce::jlimit (std::max (24, lead - 24), std::min (108, lead + 24), choirDragStart + choirDelta);
             if (m != choirDragPitch)
             {
                 session.pianoNoteOff (choirDragPitch);
@@ -1431,12 +1545,40 @@ void PianoRoll::mouseUp (const juce::MouseEvent& e)
     }
     session.stopNotePreview();
     if (drag == Drag::midi) { midiMouseUp(); return; }
+    if (drag == Drag::lasso)
+    {
+        drag = Drag::none;
+        lassoRect = {};
+        repaint();
+        return;
+    }
+    if (drag == Drag::choir && choirMoves.size() > 1)
+    {
+        // plusieurs notes du chœur déplacées ensemble : une seule annulation
+        session.pianoNoteOff (choirDragPitch);
+        drag = Drag::none;
+        choirDrag = {};
+        if (choirDelta != 0)
+        {
+            std::vector<Session::ChoirEdit> ed;
+            for (const auto& mv : choirMoves) ed.push_back ({ mv.voice, mv.note, mv.start + choirDelta });
+            const int n = session.setChoirLocks (ed);
+            lockCache = Session::locksPerNote (session.getChoirLocks(), notes, session.getSampleRate());
+            seenLocks = session.getChoirLocksVersion();
+            if (n > 0 && onMessage)
+                onMessage (juce::String (n) + juce::String::fromUTF8 (" notes du chœur déplacées et verrouillées · Ctrl+Z pour annuler"));
+        }
+        choirMoves.clear();
+        repaint();
+        return;
+    }
     if (drag == Drag::choir)
     {
         session.pianoNoteOff (choirDragPitch);
         const auto h = choirDrag;
         drag = Drag::none;
         choirDrag = {};
+        choirMoves.clear();
         if (choirDragPitch != choirDragStart && session.setChoirLock (h.voice, h.note, choirDragPitch))
         {
             // affichage immédiat du verrou, avant même le nouveau calcul du chœur
@@ -1481,7 +1623,12 @@ void PianoRoll::mouseDoubleClick (const juce::MouseEvent& e)
     const int h = hitNote (e.position);
     if (h < 0)
     {
-        if (const auto gh = hitChoir (e.position); gh.voice >= 0) { releaseChoirNote (gh); return; }
+        if (const auto gh = hitChoir (e.position); gh.voice >= 0)
+        {
+            if (choirSel.size() > 1 && choirSel.count ({ gh.voice, gh.note })) releaseSelectedChoir();
+            else releaseChoirNote (gh);
+            return;
+        }
         fitAll();
         return;
     }

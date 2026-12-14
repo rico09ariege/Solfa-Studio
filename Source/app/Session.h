@@ -152,6 +152,19 @@ public:
     static bool sanitizeMidi (std::vector<MidiNote>& notes);
     static constexpr size_t kMaxMidiNotes = 100000;
 
+    // ---- Écoute du MIDI avec un petit synthé (aperçu) -----------------------
+    std::atomic<bool> midiSynthOn { false };   // jouer le MIDI pendant la lecture
+    std::atomic<bool> midiWithVoice { true };  // garder la voix en même temps
+    std::atomic<float> midiLevel { 0.8f };     // 0..1,5
+    void setMidiInstrument (int instrument);   // 0 piano, 1 basse, 2 violon, 3 synthé
+    int getMidiInstrument() const noexcept { return midiInstrument.load(); }
+    void setMidiShort (bool shortNotes);
+    bool isMidiShort() const noexcept { return midiShort.load(); }
+    void setMidiSynthOn (bool on);
+    /** Vrai quand le son du synthé est prêt pour les notes MIDI actuelles. */
+    bool isMidiSynthReady() const noexcept { return midiSynthReady.load(); }
+    bool midiRenderPending() const noexcept { return midiRenderRequested.load(); }
+
     /** Exporte les notes MIDI (retouchées ou calculées), calé sur le début du projet. */
     bool exportMidi (const juce::File& dest, juce::String& errorOut, bool selectionOnly = false);
     /** Dossier des fichiers créés pour le glisser-déposer : Documents/Solfa Studio/Exports */
@@ -191,6 +204,9 @@ public:
     /** Verrouille la note `noteIndex` de la voix `voice` (0 tierce ↑, 1 quinte ↑, 2 tierce ↓, 3 octave ↑)
         à `pitch` (MIDI) ; pitch < 0 : libère la note. Annulable. Faux si rien n'a changé. */
     bool setChoirLock (int voice, int noteIndex, int pitch);
+    /** Plusieurs notes du chœur d'un coup (une seule annulation). pitch < 0 : libère. Renvoie le nombre traité. */
+    struct ChoirEdit { int voice = 0, note = 0, pitch = -1; };
+    int setChoirLocks (const std::vector<ChoirEdit>& edits);
     /** Libère toutes les notes verrouillées d'une voix (-1 : tout le chœur). Annulable. Renvoie le nombre libéré. */
     int clearChoirLocks (int voice);
     std::vector<ChoirLock> getChoirLocks() const;
@@ -255,6 +271,10 @@ private:
     std::atomic<bool> midiEdited { false }, pendingMidiEdited { false };
     std::atomic<uint32_t> midiVersion { 0 };
     class MidiAction;
+    std::atomic<int> midiInstrument { 0 };
+    std::atomic<bool> midiShort { false }, midiRenderRequested { false }, midiSynthReady { false };
+    std::shared_ptr<const AudioData> playMidi;     // protégé par playLock
+    void doRenderMidi();
     void setMidiNow (std::vector<MidiNote> notes, bool edited);
     class ChoirLockAction;
     void setChoirLocksNow (std::vector<ChoirLock> locks);

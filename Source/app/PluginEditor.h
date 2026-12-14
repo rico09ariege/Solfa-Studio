@@ -192,6 +192,14 @@ private:
     juce::TextButton midiToolBtn[4] { juce::TextButton (juce::String::fromUTF8 ("Déplacer")), juce::TextButton ("Couper"),
                                       juce::TextButton ("Effacer"), juce::TextButton (juce::String::fromUTF8 ("Créer")) };
     juce::TextButton midiResetBtn { juce::String::fromUTF8 ("Recalculer depuis la voix") };
+    // Écoute du MIDI (synthé intégré)
+    juce::TextButton midiListenBtn { juce::String::fromUTF8 ("Écouter le MIDI") };
+    juce::TextButton instrBtn[4] { juce::TextButton ("Piano"), juce::TextButton ("Basse"), juce::TextButton ("Violon"),
+                                   juce::TextButton (juce::String::fromUTF8 ("Synthé")) };
+    juce::TextButton lenBtn[2] { juce::TextButton ("Notes courtes"), juce::TextButton ("Notes longues") };
+    juce::TextButton withVoiceBtn { "Avec la voix" };
+    juce::Slider midiLevelSlider;
+    void refreshSynthControls();
     // Raccourcis et plein écran
     solfa::Shortcuts shortcuts;
     std::unique_ptr<ShortcutPanel> shortcutPanel;
@@ -217,6 +225,7 @@ private:
     juce::Rectangle<int> headerArea, inspectorArea, footerArea;
     juce::String selTitle, selCents, selInfo;
     uint32_t lastVersion = 0, lastAnalysis = 0;
+    bool lastSynthReady = false;
     double lastTick = 0.0;
     int chipX = 0;
     juce::String lastStatus;

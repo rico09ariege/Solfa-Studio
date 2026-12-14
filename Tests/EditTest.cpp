@@ -406,7 +406,112 @@ int main()
         }
     }
 
-    // 11. Fenêtre : les quatre modes de travail
+    // 11. Écoute du MIDI avec le synthé
+    {
+        s.resetMidiNotes();
+        s.setMidiInstrument (1); // basse : une octave plus bas
+        s.setMidiShort (false);
+        s.midiWithVoice = false;  // on n'entend que le MIDI
+        s.setMidiSynthOn (true);
+        bool ready = false;
+        for (int k = 0; k < 400 && ! (ready = s.isMidiSynthReady()); ++k) juce::Thread::sleep (10);
+        check (ready, "synthé : son du MIDI préparé");
+        const auto mn = s.getMidiNotes();
+        // on lit 0,5 s au milieu de la 2e note
+        const double t0 = mn.size() > 1 ? mn[1].start + 0.15 : 1.0;
+        s.listenEdited = true;
+        s.playhead = (int64_t) (t0 * sr);
+        s.playing = true;
+        juce::AudioBuffer<float> buf (2, (int) (0.5 * sr));
+        std::vector<float> got;
+        for (int off = 0; off < buf.getNumSamples(); off += 512)
+        {
+            juce::AudioBuffer<float> blk (2, 512);
+            s.renderPlayback (blk, 512);
+            for (int i = 0; i < 512; ++i) got.push_back (blk.getSample (0, i));
+        }
+        s.playing = false;
+        AnalyzerSettings as;
+        auto fr = PitchAnalyzer::analyze (got.data(), (int64_t) got.size(), sr, as);
+        auto nn = NoteSegmenter::segment (fr, sr, as.hopSamples);
+        const int want = mn.size() > 1 ? mn[1].pitch - 12 : -1;
+        std::printf ("  synthé (basse) : %s (attendu %d) · MIDI :", nn.empty() ? "rien" : std::to_string (nn[0].pitchCenter).c_str(), want);
+        for (auto& m : mn) std::printf (" [%.2f-%.2f %d]", m.start, m.end, m.pitch);
+        std::printf (" · lu à %.2f s · notes trouvées :", t0);
+        for (auto& n : nn) std::printf (" [%.2f-%.2f %.2f]", n.start / sr, n.end / sr, n.pitchCenter);
+        std::printf ("\n");
+        check (! nn.empty() && std::abs (nn[0].pitchCenter - (float) want) < 0.4f, "synthé : la lecture joue la note MIDI à la basse (une octave plus bas)");
+        // réglages d'écoute rechargés avec le projet
+        Session s7; s7.setProcessingSampleRate (sr);
+        s7.restoreState (juce::ValueTree::fromXml (*s.toState().createXml()));
+        check (s7.midiSynthOn.load() && s7.getMidiInstrument() == 1 && ! s7.midiWithVoice.load(), "synthé : réglages enregistrés avec le projet");
+        waitReady (s7);
+        s.setMidiSynthOn (false);
+        s.midiWithVoice = true;
+    }
+
+    // 12. Sélection par rectangle (gestes simulés) dans les trois modes
+    {
+        s.setChoirMask (Session::choirThirdUp | Session::choirThirdDown);
+        s.setChoirStyle (1);
+        waitReady (s);
+        PianoRoll roll (s);
+        roll.setSize (1000, 460);
+        for (int k = 0; k < 90; ++k) { roll.refresh(); roll.tick (1.0f / 60.0f); }
+        roll.fitAll (false);
+        for (int k = 0; k < 40; ++k) roll.tick (1.0f / 60.0f);
+        const auto ns = s.getNotes();
+        // un rectangle qui couvre tout, du coin haut-gauche au coin bas-droit de la zone des notes
+        const auto a = roll.devPoint (0.02, 90.0f), b = roll.devPoint (ns.back().end / sr + 0.05, 40.0f);
+        const auto ga = juce::Point<float> (a.x, (float) PianoRoll::rulerHeight + 2.0f), gb = juce::Point<float> (b.x, 455.0f);
+        roll.setMode (0);
+        for (int k = 0; k < 5; ++k) roll.tick (1.0f / 60.0f);
+        gesture (roll, ga, gb);
+        check ((int) roll.getSelection().size() == (int) ns.size(), "rectangle (éditeur) : toutes les notes de la voix choisies");
+        roll.setMode (2);
+        for (int k = 0; k < 5; ++k) { roll.refresh(); roll.tick (1.0f / 60.0f); }
+        gesture (roll, ga, gb);
+        check (roll.getMidiSelectionSize() == (int) s.getMidiNotes().size(), "rectangle (MIDI) : toutes les notes MIDI choisies");
+        roll.setMode (1);
+        for (int k = 0; k < 40; ++k) { roll.refresh(); roll.tick (1.0f / 60.0f); }
+        gesture (roll, ga, gb);
+        const int nGhost = roll.getChoirSelectionSize();
+        check (nGhost == 2 * (int) ns.size(), (std::string ("rectangle (chœur) : les notes des 2 voix choisies (") + std::to_string (nGhost) + ")").c_str());
+        // glisser l'une d'elles d'un ton vers le haut : toutes suivent, une seule annulation
+        const auto lines = s.getChoirLines();
+        if (! lines.lines.empty() && ! lines.lines[0].empty())
+        {
+            const auto p0 = roll.devPoint ((ns[0].start + ns[0].end) * 0.5 / sr, (float) lines.lines[0][0]);
+            gesture (roll, p0, roll.devPoint ((ns[0].start + ns[0].end) * 0.5 / sr, (float) lines.lines[0][0] + 2.0f));
+            const auto locks = s.getChoirLocks();
+            check ((int) locks.size() == nGhost, (std::string ("chœur : les ") + std::to_string (nGhost) + " notes choisies déplacées ensemble (verrous : " + std::to_string (locks.size()) + ")").c_str());
+            waitReady (s);
+            const auto moved = s.getChoirLines();
+            bool up2 = moved.lines.size() == lines.lines.size();
+            for (size_t v = 0; up2 && v < moved.lines.size(); ++v)
+                for (size_t i = 0; up2 && i < moved.lines[v].size(); ++i)
+                    up2 = moved.lines[v][i] == lines.lines[v][i] + 2;
+            check (up2, "chœur : chaque note choisie monte d'un ton");
+            s.getUndoManager().undo();
+            check (s.getChoirLocks().empty(), "chœur : une seule annulation remet tout");
+            s.getUndoManager().redo();
+            roll.releaseSelectedChoir();
+            check (s.getChoirLocks().empty(), "chœur : Suppr libère toutes les notes choisies");
+        }
+        // Alt + glisser dans le vide : la vue bouge, la sélection ne change pas
+        roll.setMode (0);
+        for (int k = 0; k < 5; ++k) roll.tick (1.0f / 60.0f);
+        const auto before = roll.devPoint (1.0, 60.0f);
+        const auto selBefore = roll.getSelection();
+        const auto from = roll.devPoint (0.68, 70.0f); // dans le vide, entre les deux notes chantées
+        gesture (roll, from, from + juce::Point<float> (-150.0f, 80.0f), juce::ModifierKeys::altModifier); // vers la gauche et le bas
+        for (int k = 0; k < 60; ++k) roll.tick (1.0f / 60.0f);
+        const auto after = roll.devPoint (1.0, 60.0f);
+        check (std::abs (after.x - before.x) > 60.0f || std::abs (after.y - before.y) > 30.0f, "Alt + glisser : déplace la vue");
+        check (roll.getSelection() == selBefore, "Alt + glisser : la sélection ne change pas");
+    }
+
+    // 13. Fenêtre : les quatre modes de travail
     {
         SolfaProcessor proc;
         auto& ps = proc.getSession();
